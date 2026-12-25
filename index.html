@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Brutautomat</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#14403f">
+<style>
+:root{color-scheme:light dark;--bg:#e9efec;--card:#fff;--ink:#162826;--dim:#5b6d6a;--teal:#14403f;--yolk:#f2b632;--bad:#b3261e}
+@media(prefers-color-scheme:dark){:root{--bg:#0e1c1b;--card:#172b29;--ink:#e8f0ed;--dim:#9db1ad;--teal:#8fd0c6;--bad:#ff8a80}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif;padding:calc(16px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom))}
+main{max-width:440px;margin:auto}
+[hidden]{display:none!important}
+h1{font-size:1.4rem;margin:0 0 4px}
+.dim{color:var(--dim)}
+.card,dialog{background:var(--card);color:var(--ink);border-radius:14px;padding:16px;margin:12px 0}
+label{display:block;margin:10px 0 0;font-size:.9rem}
+input,button{font:inherit;width:100%;padding:12px;border-radius:10px;border:1px solid var(--dim);background:var(--card);color:var(--ink)}
+button{font-weight:600;cursor:pointer;margin-top:10px}
+.primary{background:var(--yolk);border-color:var(--yolk);color:#162826}
+button:disabled{opacity:.4}
+.big{font-size:4.5rem;font-weight:200;line-height:1.1;font-variant-numeric:tabular-nums}
+/* Feuchteskala 30–90 %, Teilung bei 65 % */
+.scale{position:relative;height:18px;margin:14px 0 4px;border-radius:9px;background:linear-gradient(90deg,#9bc7c0 58.33%,#3d8c86 58.33%)}
+.scale i{position:absolute;top:-5px;width:6px;height:28px;margin-left:-3px;border-radius:3px;background:var(--ink);left:0}
+.scale #mSet{background:var(--yolk);width:10px;margin-left:-5px}
+.row{display:flex;justify-content:space-between;gap:8px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.grid .card{margin:0}
+.grid b{display:block;font-size:1.5rem;font-variant-numeric:tabular-nums}
+.stale{opacity:.45}
+.step{display:grid;grid-template-columns:64px 1fr 64px;gap:8px}
+.step input{text-align:center;font-size:1.5rem;margin-top:10px}
+dialog{border:0;width:min(92vw,400px)}
+dialog::backdrop{background:#000a}
+#hold{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;background:linear-gradient(90deg,var(--yolk) 50%,transparent 50%) 100% 0/200% 100%}
+#hold.on{background-position:0 0;transition:background-position 1.2s linear}
+</style>
+</head>
+<body>
+<main>
+<h1>Brutautomat</h1>
+
+<section id="login" class="card" hidden>
+  <p class="dim">Broker-Daten werden nur auf diesem Gerät gespeichert.</p>
+  <label>Broker-Host<input id="host" placeholder="xxxxxxxx.emqxsl.com" autocapitalize="off"></label>
+  <label>WebSocket-Port<input id="port" type="number" value="8084"></label>
+  <label>Pfad<input id="path" value="/mqtt"></label>
+  <label>MQTT-Benutzer<input id="user" autocapitalize="off" autocomplete="username"></label>
+  <label>MQTT-Passwort<input id="pass" type="password" autocomplete="current-password"></label>
+  <button id="save" class="primary">Verbinden</button>
+  <p id="loginErr" role="alert"></p>
+</section>
+
+<div id="app" hidden>
+  <div id="conn" class="dim" role="status">Verbinde …</div>
+  <div id="live" class="stale">
+    <section class="card">
+      <span>Luftfeuchte</span>
+      <div class="big"><span id="hum">–</span> %</div>
+      <div class="scale"><i id="mSet" title="Sollwert"></i><i id="mHum" title="Istwert"></i></div>
+      <div class="row dim"><small>30 %</small><small>Teilung 65 %</small><small>90 %</small></div>
+      <div class="row"><span>Soll <b id="set">–</b> %</span><b id="mode">–</b></div>
+    </section>
+    <div class="grid">
+      <div class="card">Temperatur<b id="temp">–</b></div>
+      <div class="card">Graphit-ADC<b id="adc">–</b></div>
+      <div class="card">Fehler<b id="err">–</b></div>
+      <div class="card">Laufzeit<b id="up">–</b></div>
+    </div>
+  </div>
+  <section class="card">
+    <label for="target">Neue Soll-Feuchte (30–90 %)</label>
+    <div class="step"><button id="minus" aria-label="weniger">−</button><input id="target" type="number" min="30" max="90" value="55" inputmode="numeric"><button id="plus" aria-label="mehr">+</button></div>
+    <button id="send" class="primary" disabled>Sollwert ändern …</button>
+    <p id="cmd" role="status"></p>
+  </section>
+  <button id="logout">Abmelden und Zugangsdaten löschen</button>
+</div>
+
+<dialog id="dlg">
+  <p id="question"></p>
+  <button id="hold">Zum Senden gedrückt halten</button>
+  <button id="cancel">Abbrechen</button>
+</dialog>
+</main>
+
+<script src="mqtt.min.js"></script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const BASE = 'brutautomat/', KEY = 'brutBroker';
+const ERR = {0:'Keiner', 1:'Temperatur', 2:'Feuchte ±10 %'};
+let client, online = false, lastTele = 0, current = null, pending = null, holdTimer;
+
+const modeText = v => v < 65 ? 'Modus < 65 %' : 'Modus ≥ 65 %';
+const pos = v => Math.min(100, Math.max(0, (v - 30) / 60 * 100)) + '%';
+const say = (text, bad) => { $('cmd').textContent = text; $('cmd').style.color = bad ? 'var(--bad)' : ''; };
+const load = () => { try { return JSON.parse(localStorage.getItem(KEY)); } catch { return null; } };
+
+function show(loggedIn) { $('app').hidden = !loggedIn; $('login').hidden = loggedIn; }
+
+function connect(c) {
+  show(true);
+  client = mqtt.connect(`wss://${c.host}:${c.port}${c.path}`, {
+    username: c.user, password: c.pass,
+    clientId: 'pwa-' + Math.random().toString(16).slice(2, 10),
+    reconnectPeriod: 4000, connectTimeout: 10000,
+    queueQoSZero: false          // nie alte Befehle nachträglich senden
+  });
+  client.on('connect', () => client.subscribe(['telemetry','state/reported','status'].map(t => BASE + t), {qos:1}));
+  client.on('close', () => { online = false; lastTele = 0; });
+  client.on('error', e => {
+    if ([4,5,134,135].includes(e.code)) {   // falsche Zugangsdaten
+      client.end(true); show(false);
+      $('loginErr').textContent = 'Anmeldung abgelehnt. Benutzer und Passwort prüfen.';
+    }
+  });
+  client.on('message', (topic, payload) => {
+    const t = topic.slice(BASE.length), s = payload.toString();
+    if (t === 'status') { online = s === 'online'; if (!online) lastTele = 0; return render(); }
+    let d; try { d = JSON.parse(s); } catch { return; }
+    if (t === 'telemetry') telemetry(d); else reported(d);
+    render();
+  });
+}
+
+function telemetry(d) {
+  lastTele = Date.now(); online = true; current = d.set;
+  $('hum').textContent = d.hum.toFixed(1);
+  $('set').textContent = d.set;
+  $('mode').textContent = modeText(d.set);
+  $('temp').textContent = d.temp.toFixed(1) + ' °C';
+  $('adc').textContent = d.adc;
+  $('err').textContent = ERR[d.err] ?? 'Code ' + d.err;
+  $('err').style.color = d.err ? 'var(--bad)' : '';
+  $('up').textContent = `${Math.floor(d.up/3600)} h ${Math.floor(d.up/60)%60} min`;
+  $('mHum').style.left = pos(d.hum);
+  $('mSet').style.left = pos(d.set);
+}
+
+function reported(d) {
+  current = d.hum;
+  $('set').textContent = d.hum;
+  $('mode').textContent = modeText(d.hum);
+  $('mSet').style.left = pos(d.hum);
+  if (!pending || d.seq !== pending.seq) return;   // nur die eigene seq zählt
+  clearTimeout(pending.timer);
+  if (d.ok) say(`Bestätigt: Sollwert ${d.hum} %, ${modeText(d.hum)}`);
+  else say(`Abgelehnt: ${d.error}. Es bleibt bei ${d.hum} %.`, true);
+  pending = null;
+}
+
+function ready() { return client?.connected && online && Date.now() - lastTele < 15000; }
+
+function render() {
+  const age = lastTele ? Math.round((Date.now() - lastTele) / 1000) : null;
+  $('conn').textContent = !client?.connected ? 'Keine Verbindung zum Broker, neuer Versuch läuft …'
+    : !online ? 'Broker verbunden, ESP32 offline'
+    : age === null ? 'Warte auf Daten …' : `ESP32 online, Daten vor ${age} s`;
+  $('live').classList.toggle('stale', !ready());
+  $('send').disabled = !ready() || !!pending;
+}
+
+function stopHold() { clearTimeout(holdTimer); holdTimer = null; $('hold').classList.remove('on'); }
+function startHold() {
+  if (holdTimer) return;
+  $('hold').classList.add('on');
+  holdTimer = setTimeout(() => { stopHold(); sendTarget(Number($('dlg').dataset.value)); $('dlg').close(); }, 1200);
+}
+
+function sendTarget(hum) {
+  if (!ready() || pending) return say('Nicht gesendet: ESP32 nicht erreichbar.', true);
+  const seq = crypto.getRandomValues(new Uint32Array(1))[0] || 1;
+  pending = {seq, timer: setTimeout(() => {
+    pending = null; render();
+    say('Keine Bestätigung erhalten. Angezeigten Sollwert prüfen und ggf. erneut senden.', true);
+  }, 15000)};
+  say(`Ausstehend: ${hum} % (seq ${seq})`);
+  // QoS 0, nicht retained: die Quittung ist das reported mit gleicher seq.
+  client.publish(BASE + 'cmd/desired', JSON.stringify({seq, hum}), {qos:0, retain:false});
+  render();
+}
+
+$('send').onclick = () => {
+  const v = Number($('target').value);
+  if (!Number.isInteger(v) || v < 30 || v > 90) return say('Bitte eine ganze Zahl von 30 bis 90 eingeben.', true);
+  $('dlg').dataset.value = v;
+  const change = current !== null && (current < 65) !== (v < 65) ? ` Der Modus wechselt zu „${modeText(v)}“.` : '';
+  $('question').textContent = `Soll-Feuchte von ${current} % auf ${v} % ändern?${change}`;
+  $('dlg').showModal();
+};
+for (const [id, step] of [['minus',-1],['plus',1]])
+  $(id).onclick = () => $('target').value = Math.min(90, Math.max(30, Number($('target').value) + step));
+
+const hold = $('hold');
+hold.onpointerdown = startHold;
+hold.onpointerup = hold.onpointerleave = hold.onpointercancel = hold.onblur = stopHold;
+hold.onkeydown = e => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { e.preventDefault(); startHold(); } };
+hold.onkeyup = stopHold;
+hold.oncontextmenu = e => e.preventDefault();
+$('cancel').onclick = () => $('dlg').close();
+$('dlg').onclose = stopHold;
+
+$('save').onclick = () => {
+  const c = {};
+  for (const k of ['host','port','path','user','pass']) c[k] = $(k).value.trim();
+  c.host = c.host.replace(/^\w+:\/\//, '').replace(/[:/].*$/, '');
+  if (!c.host || !c.user || !c.pass) return $('loginErr').textContent = 'Host, Benutzer und Passwort ausfüllen.';
+  try { localStorage.setItem(KEY, JSON.stringify(c)); } catch {}
+  $('loginErr').textContent = '';
+  connect(c);
+};
+$('logout').onclick = () => { localStorage.removeItem(KEY); client?.end(true); location.reload(); };
+
+setInterval(render, 1000);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+const saved = load();
+saved ? connect(saved) : show(false);
+</script>
+</body>
+</html>
