@@ -8,47 +8,60 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <meta name="theme-color" content="#14403f">
 <style>
-:root{color-scheme:light dark;--bg:#e9efec;--card:#fff;--ink:#162826;--dim:#5b6d6a;--teal:#14403f;--yolk:#f2b632;--bad:#b3261e}
-@media(prefers-color-scheme:dark){:root{--bg:#0e1c1b;--card:#172b29;--ink:#e8f0ed;--dim:#9db1ad;--teal:#8fd0c6;--bad:#ff8a80}}
+:root{color-scheme:light dark;--bg:#e9efec;--card:#fff;--ink:#162826;--dim:#52645f;--line:#cfdad6;--teal:#14403f;--onteal:#fff;--yolk:#f2b632;--ok:#1e7a46;--warn:#8f6200;--bad:#b3261e}
+@media(prefers-color-scheme:dark){:root{--bg:#0e1c1b;--card:#172b29;--ink:#e8f0ed;--dim:#a3b7b3;--line:#2c4441;--teal:#8fd0c6;--onteal:#0e1c1b;--ok:#6fd39a;--warn:#f2c65a;--bad:#ff8a80}}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif;padding:calc(16px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom))}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif;padding:calc(16px + env(safe-area-inset-top)) 16px calc(96px + env(safe-area-inset-bottom))}
 main{max-width:440px;margin:auto}
 [hidden]{display:none!important}
-h1{font-size:1.4rem;margin:0 0 4px}
+h1{font-size:1.5rem;margin:0 0 8px}
+h2{font-size:1.05rem;margin:0 0 8px}
 .dim{color:var(--dim)}
-.card,dialog{background:var(--card);color:var(--ink);border-radius:14px;padding:16px;margin:12px 0}
-label{display:block;margin:10px 0 0;font-size:.9rem}
-input,button{font:inherit;width:100%;padding:12px;border-radius:10px;border:1px solid var(--dim);background:var(--card);color:var(--ink)}
+.card,dialog{background:var(--card);color:var(--ink);border-radius:18px;padding:16px;margin:12px 0}
+label{display:block;margin-top:10px}
+input,button{font:inherit;width:100%;min-height:50px;padding:10px;border-radius:12px;border:1px solid var(--line);background-color:var(--card);color:var(--ink)}
 button{font-weight:600;cursor:pointer;margin-top:10px}
-.primary{background:var(--yolk);border-color:var(--yolk);color:#162826}
-button:disabled{opacity:.4}
+button:disabled{opacity:.55}
+.primary{background-color:var(--yolk);border-color:var(--yolk);color:#162826}
+.pill{display:flex;align-items:center;gap:8px;padding:8px 14px;border-radius:99px;background:var(--card);--state:var(--warn)}
+.pill::before{content:"";width:12px;height:12px;border-radius:50%;background:var(--state)}
+.pill[data-state=ok]{--state:var(--ok)}.pill[data-state=bad]{--state:var(--bad)}
 .big{font-size:4.5rem;font-weight:200;line-height:1.1;font-variant-numeric:tabular-nums}
-/* Feuchteskala 30–90 %, Teilung bei 65 % */
-.scale{position:relative;height:18px;margin:14px 0 4px;border-radius:9px;background:linear-gradient(90deg,#9bc7c0 58.33%,#3d8c86 58.33%)}
+.scale,.bar{position:relative;height:18px;margin:12px 0 6px;border-radius:9px;background:var(--line)}
+.scale{background:linear-gradient(90deg,#9bc7c0 58.33%,#3d8c86 58.33%)}
 .scale i{position:absolute;top:-5px;width:6px;height:28px;margin-left:-3px;border-radius:3px;background:var(--ink);left:0}
 .scale #mSet{background:var(--yolk);width:10px;margin-left:-5px}
-.row{display:flex;justify-content:space-between;gap:8px}
+.bar i{display:block;height:100%;width:0;border-radius:9px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.row button{width:auto;margin:0}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .grid .card{margin:0}
-.grid b{display:block;font-size:1.5rem;font-variant-numeric:tabular-nums}
-.stale{opacity:.45}
+b.val{display:block;font-size:1.4rem}
+.stale{opacity:.5}
+.presets{display:grid;grid-template-columns:1fr 1fr;gap:0 10px;margin-bottom:12px}
+.presets>span{grid-column:1/-1;color:var(--dim)}
+.presets b{display:block;font-size:1.5rem}
+.presets small{display:block;font-weight:400}
+.hold{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;background-image:linear-gradient(#f2b63280,#f2b63280);background-repeat:no-repeat;background-size:var(--p,0%) 100%}
+.presets button[aria-pressed=true]{background-color:var(--teal);border:3px solid var(--yolk);color:var(--onteal);opacity:1}
+.presets button[aria-pressed=true] b::after{content:" ✓"}
+#reset.alert{border:2px solid var(--bad);color:var(--bad)}
 .step{display:grid;grid-template-columns:64px 1fr 64px;gap:8px}
 .step input{text-align:center;font-size:1.5rem;margin-top:10px}
-.presets{display:grid;grid-template-columns:1fr 1fr;gap:0 8px;margin-bottom:12px}
-.presets span{grid-column:1/-1}
-.presets button{margin-top:6px}
-.presets button[aria-pressed=true]{background:var(--teal);border-color:var(--teal);color:var(--card)}
-#reset.alert{border:2px solid var(--bad);color:var(--bad)}
 dialog{border:0;width:min(92vw,400px)}
 dialog::backdrop{background:#000a}
-#hold{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;background:linear-gradient(90deg,var(--yolk) 50%,transparent 50%) 100% 0/200% 100%}
-#hold.on{background-position:0 0;transition:background-position 1.2s linear}
+#chart{width:100%;height:auto}
+#chart text{fill:var(--dim);font-size:10px}
+#chart line{stroke:var(--line)}
+#chart .split{stroke:var(--dim);stroke-dasharray:4 4}
+#chart path{fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#chart .actual{stroke:var(--teal)}#chart .target{stroke:var(--warn)}
+#toast{position:fixed;left:16px;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));max-width:408px;margin:auto;padding:12px;border:2px solid var(--teal);border-radius:12px;background:var(--card);text-align:center;pointer-events:none}
 </style>
 </head>
 <body>
 <main>
 <h1>Brutautomat</h1>
-
 <section id="login" class="card" hidden>
   <p class="dim">Broker-Daten werden nur auf diesem Gerät gespeichert.</p>
   <label>Broker-Host<input id="host" placeholder="xxxxxxxx.emqxsl.com" autocapitalize="off"></label>
@@ -59,38 +72,46 @@ dialog::backdrop{background:#000a}
   <button id="save" class="primary">Verbinden</button>
   <p id="loginErr" role="alert"></p>
 </section>
-
 <div id="app" hidden>
-  <div id="conn" class="dim" role="status">Verbinde …</div>
-  <div id="live" class="stale">
+  <div id="conn" class="pill" role="status">Verbinde …</div>
+  <section class="card live stale">
+    <span>Luftfeuchte</span>
+    <div class="big"><span id="hum">–</span> %</div>
+    <div class="scale"><i id="mSet" title="Sollwert"></i><i id="mHum" title="Istwert"></i></div>
+    <div class="row dim"><small>30 %</small><small>Teilung 65 %</small><small>90 %</small></div>
+    <div class="row"><span>Soll <b id="set">–</b> %</span><b id="mode">–</b></div>
+  </section>
+  <section class="card"><h2>Presets <small class="dim">3 s gedrückt halten</small></h2><div id="presets"></div></section>
+  <div class="live stale">
     <section class="card">
-      <span>Luftfeuchte</span>
-      <div class="big"><span id="hum">–</span> %</div>
-      <div class="scale"><i id="mSet" title="Sollwert"></i><i id="mHum" title="Istwert"></i></div>
-      <div class="row dim"><small>30 %</small><small>Teilung 65 %</small><small>90 %</small></div>
-      <div class="row"><span>Soll <b id="set">–</b> %</span><b id="mode">–</b></div>
+      <div class="row"><h2>Wasserstand</h2><b id="wLabel">–</b></div>
+      <div class="bar"><i id="wFill"></i></div>
+      <div class="row dim"><small id="wPct">–</small><small>ADC: <span id="adc">–</span></small></div>
     </section>
     <div class="grid">
-      <div class="card">Temperatur<b id="temp">–</b></div>
-      <div class="card">Graphit-ADC<b id="adc">–</b></div>
-      <div class="card">Fehler<b id="err">–</b></div>
-      <div class="card">Laufzeit<b id="up">–</b></div>
+      <div class="card">Temperatur<b class="val" id="temp">–</b></div>
+      <div class="card">Laufzeit<b class="val" id="up">–</b></div>
     </div>
+    <section class="card row"><div>Fehler<b class="val" id="err">–</b></div><button id="reset" disabled>Fehler zurücksetzen</button></section>
   </div>
   <section class="card">
-    <div id="presets"></div>
-    <label for="target">Neue Soll-Feuchte (30–90 %)</label>
+    <h2>Feuchteverlauf</h2>
+    <svg id="chart" viewBox="0 0 320 162" role="img" aria-label="Verlauf der Luftfeuchte"></svg>
+    <small class="dim">Grün: Istwert, Gelb: Sollwert, gestrichelt: 65 %</small>
+    <button id="clear">Verlauf löschen</button>
+  </section>
+  <section class="card">
+    <label for="target">Eigene Soll-Feuchte (30–90 %)</label>
     <div class="step"><button id="minus" aria-label="weniger">−</button><input id="target" type="number" min="30" max="90" value="55" inputmode="numeric"><button id="plus" aria-label="mehr">+</button></div>
     <button id="send" class="primary" disabled>Sollwert ändern …</button>
-    <button id="reset" disabled>Fehler zurücksetzen</button>
     <p id="cmd" role="status"></p>
   </section>
   <button id="logout">Abmelden und Zugangsdaten löschen</button>
 </div>
-
+<div id="toast" aria-hidden="true" hidden></div>
 <dialog id="dlg">
   <p id="question"></p>
-  <button id="hold">Zum Senden gedrückt halten</button>
+  <button id="hold" class="hold">Zum Senden gedrückt halten</button>
   <button id="cancel">Abbrechen</button>
 </dialog>
 </main>
@@ -107,11 +128,58 @@ const PRESETS = [
   ['Wildenten', [['Vorbrut', 55], ['Schlupf', 75]]]
 ];
 let errCode = 0;
-let client, online = false, lastTele = 0, current = null, pending = null, holdTimer;
+let client, online = false, lastTele = 0, current = null, pending = null;
 
 const modeText = v => v < 65 ? 'Modus < 65 %' : 'Modus ≥ 65 %';
 const pos = v => Math.min(100, Math.max(0, (v - 30) / 60 * 100)) + '%';
-const say = (text, bad) => { $('cmd').textContent = text; $('cmd').style.color = bad ? 'var(--bad)' : ''; };
+let toastTimer;
+const say = (text, bad) => {
+  for (const el of [$('cmd'), $('toast')]) { el.textContent = text; el.style.color = bad ? 'var(--bad)' : ''; }
+  $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('toast').hidden = true, 4000);
+};
+
+// Wasserstand kalibrieren: Rohwert bei trockenem und bei vollem Sensor ablesen und eintragen.
+// Die Richtung ist egal: ADC_WET darf auch kleiner als ADC_DRY sein.
+const ADC_DRY = 150, ADC_WET = 700;
+const WATER_LOW = 40, WATER_CRIT = 15;   // Schwellen in Prozent
+
+function showWater(adc) {
+  const p = Math.round(Math.min(100, Math.max(0, (adc - ADC_DRY) / (ADC_WET - ADC_DRY) * 100)));
+  const [text, color] = p < WATER_CRIT ? ['Kritisch', 'var(--bad)'] : p < WATER_LOW ? ['Nachfüllen', 'var(--warn)'] : ['OK', 'var(--ok)'];
+  $('adc').textContent = adc;
+  $('wPct').textContent = `ca. ${p} %`;
+  $('wLabel').textContent = text;
+  $('wLabel').style.color = $('wFill').style.background = color;
+  $('wFill').style.width = p + '%';
+}
+
+// Verlauf: ein Punkt alle 30 s, maximal 48 h. Aufgezeichnet wird nur bei geöffneter App.
+const HKEY = 'brutHistory', STEP = 30000, MAXAGE = 48 * 3600e3;
+let hist = [];
+try { hist = JSON.parse(localStorage.getItem(HKEY)).filter(p => p.every(Number.isFinite)); } catch {}
+
+function record(d) {
+  const now = Date.now();
+  if (hist.length && now - hist.at(-1)[0] < STEP) return;
+  hist = [...hist, [now, d.hum, d.set]].filter(p => now - p[0] <= MAXAGE);
+  try { localStorage.setItem(HKEY, JSON.stringify(hist)); } catch {}
+  drawChart();
+}
+
+function drawChart() {
+  const now = Date.now(), from = Math.min(hist[0]?.[0] ?? now, now - 600000);
+  const x = t => (28 + (t - from) / (now - from) * 286).toFixed(1);
+  const y = v => 140 - (Math.min(90, Math.max(30, v)) - 30) / 60 * 130;
+  // Lücken über 90 s (App war zu) werden nicht verbunden.
+  const path = i => hist.map((p, n) => !n || p[0] - hist[n-1][0] > 90000 ? `M${x(p[0])} ${y(p[i])}h.1` : `L${x(p[0])} ${y(p[i])}`).join('');
+  const time = t => new Date(t).toLocaleTimeString('de-DE', {hour:'2-digit', minute:'2-digit'});
+  $('chart').innerHTML = [30, 50, 65, 90].map(v => `<line class="${v === 65 ? 'split' : ''}" x1="28" x2="314" y1="${y(v)}" y2="${y(v)}"/><text x="4" y="${y(v) + 4}">${v}</text>`).join('')
+    + `<path class="target" d="${path(2)}"/><path class="actual" d="${path(1)}"/>`
+    + `<text x="28" y="158">${time(from)}</text><text x="314" y="158" text-anchor="end">${time(now)}</text>`;
+}
+
 const load = () => { try { return JSON.parse(localStorage.getItem(KEY)); } catch { return null; } };
 
 function show(loggedIn) { $('app').hidden = !loggedIn; $('login').hidden = loggedIn; }
@@ -153,7 +221,8 @@ function telemetry(d) {
   $('set').textContent = d.set;
   $('mode').textContent = modeText(d.set);
   $('temp').textContent = d.temp.toFixed(1) + ' °C';
-  $('adc').textContent = d.adc;
+  showWater(d.adc);
+  record(d);
   showErr(d.err);
   $('up').textContent = `${Math.floor(d.up/3600)} h ${Math.floor(d.up/60)%60} min`;
   $('mHum').style.left = pos(d.hum);
@@ -182,7 +251,8 @@ function render() {
   $('conn').textContent = !client?.connected ? 'Keine Verbindung zum Broker, neuer Versuch läuft …'
     : !online ? 'Broker verbunden, ESP32 offline'
     : age === null ? 'Warte auf Daten …' : `ESP32 online, Daten vor ${age} s`;
-  $('live').classList.toggle('stale', !ready());
+  $('conn').dataset.state = !client?.connected || !online ? 'bad' : ready() ? 'ok' : 'wait';
+  for (const el of document.querySelectorAll('.live')) el.classList.toggle('stale', !ready());
   const locked = !ready() || !!pending;
   $('send').disabled = locked;
   for (const b of document.querySelectorAll('[data-hum]')) {
@@ -193,12 +263,41 @@ function render() {
   $('reset').classList.toggle('alert', !!errCode);
 }
 
-function stopHold() { clearTimeout(holdTimer); holdTimer = null; $('hold').classList.remove('on'); }
-function startHold() {
-  if (holdTimer) return;
-  $('hold').classList.add('on');
-  holdTimer = setTimeout(() => { stopHold(); sendTarget(Number($('dlg').dataset.value)); $('dlg').close(); }, 1200);
+const holds = [];
+// Halten-zum-Auslösen für Maus, Touch und Tastatur.
+// Die 3 s gelten nur für die Presets. Die manuelle Änderung (Dialog, 1,2 s halten)
+// und "Fehler zurücksetzen" (einfacher Tipp) bleiben davon unberührt.
+function bindHold(btn, ms, done) {
+  const hint = btn.querySelector('small'), idle = hint?.textContent;
+  let timer = null;
+  const stop = () => {
+    clearInterval(timer); timer = null;
+    btn.style.setProperty('--p', '0%');
+    if (hint) hint.textContent = idle;
+  };
+  const begin = () => {
+    if (timer || btn.disabled) return;
+    const t0 = performance.now();
+    timer = setInterval(() => {
+      const t = Math.min(ms, performance.now() - t0);
+      btn.style.setProperty('--p', t / ms * 100 + '%');
+      if (hint) hint.textContent = `${(t / 1000).toFixed(1)} / ${ms / 1000} s`;
+      if (t >= ms) { stop(); done(); }
+    }, 50);
+  };
+  btn.onpointerdown = e => { if (e.isPrimary && e.button === 0) begin(); };
+  // Bei Touch feuert pointerleave nicht zuverlässig, daher die Position selbst prüfen.
+  btn.onpointermove = e => {
+    const r = btn.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) stop();
+  };
+  btn.onpointerup = btn.onpointerleave = btn.onpointercancel = btn.onblur = btn.onkeyup = stop;
+  btn.onkeydown = e => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { e.preventDefault(); begin(); } };
+  btn.oncontextmenu = btn.onselectstart = e => e.preventDefault();
+  holds.push(stop);
+  return stop;
 }
+document.addEventListener('visibilitychange', () => holds.forEach(stop => stop()));
 
 const sendTarget = hum => sendCommand({hum}, `${hum} %`);
 
@@ -213,6 +312,7 @@ function sendCommand(data, label) {
   // QoS 0, nicht retained: die Quittung ist das reported mit gleicher seq.
   client.publish(BASE + 'cmd/desired', JSON.stringify({...data, seq}), {qos:0, retain:false});
   render();
+  return true;
 }
 
 $('send').onclick = () => {
@@ -226,14 +326,9 @@ $('send').onclick = () => {
 for (const [id, step] of [['minus',-1],['plus',1]])
   $(id).onclick = () => $('target').value = Math.min(90, Math.max(30, Number($('target').value) + step));
 
-const hold = $('hold');
-hold.onpointerdown = startHold;
-hold.onpointerup = hold.onpointerleave = hold.onpointercancel = hold.onblur = stopHold;
-hold.onkeydown = e => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { e.preventDefault(); startHold(); } };
-hold.onkeyup = stopHold;
-hold.oncontextmenu = e => e.preventDefault();
+const stopDialogHold = bindHold($('hold'), 1200, () => { sendTarget(Number($('dlg').dataset.value)); $('dlg').close(); });
 $('cancel').onclick = () => $('dlg').close();
-$('dlg').onclose = stopHold;
+$('dlg').onclose = stopDialogHold;
 
 $('save').onclick = () => {
   const c = {};
@@ -251,14 +346,22 @@ for (const [group, items] of PRESETS) {
   row.className = 'presets'; title.textContent = group; row.append(title);
   for (const [name, v] of items) {
     const b = document.createElement('button');
-    b.textContent = `${name} ${v} %`; b.dataset.hum = v; b.disabled = true;
-    b.onclick = () => { $('target').value = v; sendTarget(v); };   // sendet sofort
+    b.className = 'hold'; b.dataset.hum = v; b.disabled = true;
+    b.innerHTML = `${name}<b>${v} %</b><small>halten</small>`;
+    bindHold(b, 3000, () => { $('target').value = v; if (sendTarget(v)) navigator.vibrate?.(80); });
     row.append(b);
   }
   $('presets').append(row);
 }
 $('reset').onclick = () => sendCommand({cmd: 'reset_error'}, 'Fehler zurücksetzen');
 
+$('clear').onclick = () => {
+  if (!confirm('Verlauf wirklich löschen?')) return;
+  hist = [];
+  try { localStorage.removeItem(HKEY); } catch {}
+  drawChart();
+};
+drawChart();
 setInterval(render, 1000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 const saved = load();
