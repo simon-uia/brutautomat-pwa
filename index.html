@@ -96,10 +96,8 @@ input[type=range]{border:0;padding:0;background:none}
   </section>
   <section class="card"><h2>Presets <small class="dim">3 s gedrückt halten</small></h2><div id="presets"></div></section>
   <div class="live stale">
-    <section class="card"><span>Temperatur (nur simuliert, der Regler misst keine)</span>
-      <div class="big"><span id="temp">–</span> °C</div>
-      <div class="dim"><small>Laufzeit: <span id="up">–</span></small></div>
-    </section>
+    <div class="dim"><small>Laufzeit ESP32: <span id="up">–</span></small></div>
+    <section class="card"><span>Temperatur</span><div class="big"><span id="temp">–</span> °C</div></section>
     <section class="card"><h2>Wasser am Sensor</h2><b class="val" id="water">–</b><small class="dim">Diagnose, ADC-Rohwert: <span id="adc">–</span></small></section>
     <section class="card"><h2>Aktoren</h2>
       <div class="row">Luftpumpe<b class="badge" id="air">–</b></div>
@@ -125,7 +123,7 @@ input[type=range]{border:0;padding:0;background:none}
   <section class="card">
     <h2>Feuchte-Offset (Korrekturwert)</h2>
     <label for="hOff">Feuchte: <b id="hOffV">0.0</b> %</label>
-    <div class="step"><button id="hOffM" aria-label="Feuchte-Offset kleiner">−</button><input id="hOff" type="range" min="-30" max="30" step="0.1" value="0"><button id="hOffP" aria-label="Feuchte-Offset größer">+</button></div>
+    <div class="step"><button id="hOffM" aria-label="Feuchte-Offset kleiner">−</button><input id="hOff" type="range" min="-30" max="30" step="1" value="0"><button id="hOffP" aria-label="Feuchte-Offset größer">+</button></div>
     <button id="offSend" class="primary" disabled>Offset speichern …</button>
   </section>
   <button id="logout">Abmelden und Zugangsdaten löschen</button>
@@ -164,6 +162,8 @@ const say = (text, bad) => {
 
 // Klartext zur LCD-Meldung unten rechts (im Kommentar: Text am Display).
 const MESSAGES = {
+  offset_menu: 'Offset-Menü am Gerät ist geöffnet',
+  unknown: 'Unbekannte Meldung am Display',
   ready: 'Bereit, keine Aktion nötig',                                  // Bereit
   pump: 'Wasser wird aus dem Außentank gepumpt, noch {t}',              // Pump Ns
   tank_full: 'Becken voll: maximaler Wasserstand erreicht',             // Tank voll
@@ -183,12 +183,13 @@ const MESSAGES = {
 };
 // Originaltexte wie am LCD, {n} ist der Countdown.
 const LCD = {
+  offset_menu: 'Offset:',
   ready: 'Bereit', pump: 'Pump {n}', tank_full: 'Tank voll', wait: 'Warte {n}', filling: 'Fuellen..',
   assist: 'Nachhilfe', air_max: 'Luft Max!', air_help: 'LuftHilfe', water_on: 'Wasser an', air_fine: 'Luft fein',
   reached: 'Soll err.', drain: 'Wanne leeren! OK', hum_high: 'Luftfeuchte hoch', hum_low: 'Luftfeuchte nied',
   err_tank: 'ERR: Tank leer', err_dht: 'ERR: DHT Ausfall'
 };
-let lcdState = {key: null, sec: 0, at: 0}, preview = null;
+let lcdState = {key: null, sec: 0, at: 0}, preview = null, nanoOnline;
 
 // Läuft jede Sekunde: der Countdown zählt zwischen zwei Meldungen des ESP32 selbst weiter.
 function drawLcd() {
@@ -196,7 +197,7 @@ function drawLcd() {
   if (!key) { $('lcd').textContent = '–'; return; }
   const left = preview ? (key === 'pump' ? 10 : 3600) : Math.max(1, lcdState.sec - Math.floor((Date.now() - lcdState.at) / 1000));
   const n = key === 'wait' && left >= 60 ? `${Math.ceil(left / 60)}m` : `${left}s`;
-  $('lcd').textContent = (LCD[key] ?? key).replace('{n}', n);
+  $('lcd').textContent = !preview && lcdState.text ? lcdState.text : (LCD[key] ?? key).replace('{n}', n);
   $('msg').textContent = (MESSAGES[key] ?? `Unbekannte Meldung: ${key}`).replace('{t}', duration(left));
   $('lcdBar').parentElement.hidden = key !== 'pump';
   $('lcdBar').style.width = Math.min(100, left * 10) + '%';   // Pumpstoß dauert 10 s
@@ -206,8 +207,9 @@ const fmt = v => (v > 0 ? '+' : '') + Number(v).toFixed(1);
 let offs = null;   // vom ESP32 bestätigte Offsets
 
 function showState(d) {
-  if (d.msg === undefined) { $('msg').textContent = 'Keine Meldung. ESP32 bitte neu flashen.'; return; }
-  lcdState = {key: d.msg, sec: d.msg_s ?? 0, at: Date.now()};
+  if (d.nano_online !== undefined) nanoOnline = d.nano_online;
+  if (d.msg === undefined) { $('msg').textContent = d.nano_online === false ? 'Keine Daten vom Regler (Nano). Verkabelung prüfen.' : 'Keine Meldung. ESP32 bitte neu flashen.'; return; }
+  lcdState = {key: d.msg, sec: d.msg_s ?? 0, at: Date.now(), text: d.lcd};
   $('water').textContent = d.water ? 'Wasser liegt am Sensor an (Maximalstand erreicht)' : 'Kein Wasser am Sensor (unter Maximalstand)';
   $('water').style.color = d.water ? 'var(--ok)' : 'var(--warn)';
   const outputs = {
@@ -250,7 +252,7 @@ function mergeHistory(d) {
   let cleared = 0;
   try { cleared = Number(localStorage.getItem('brutCleared')) || 0; } catch {}
   hist = [...hist.filter(p => p[0] < pts[0][0] - 30000), ...pts]
-    .filter(p => p.every(Number.isFinite) && p[0] > cleared && Date.now() - p[0] <= MAXAGE);
+    .filter(p => p.every(Number.isFinite) && p[1] >= 0 && p[0] > cleared && Date.now() - p[0] <= MAXAGE);
   try { localStorage.setItem(HKEY, JSON.stringify(hist)); } catch {}
   drawChart();
 }
@@ -308,8 +310,8 @@ function telemetry(d) {
   $('hum').textContent = d.hum.toFixed(1);
   $('set').textContent = d.set;
   $('mode').textContent = modeText(d.set);
-  $('temp').textContent = d.temp.toFixed(1);
   $('adc').textContent = d.adc;
+  $('temp').textContent = d.temp === undefined ? '–' : d.temp.toFixed(1);
   $('sim').hidden = !d.sim;
   const info = (raw, off, unit) => raw === undefined || off === undefined ? '' : `Rohwert ${raw.toFixed(1)} ${unit}, Offset ${fmt(off)} ${unit}`;
   $('hInfo').textContent = info(d.hum_raw, offs?.h, '%');
@@ -321,10 +323,12 @@ function telemetry(d) {
 }
 
 function reported(d) {
-  current = d.hum;
-  $('set').textContent = d.hum;
-  $('mode').textContent = modeText(d.hum);
-  $('mSet').style.left = pos(d.hum);
+  if (d.hum !== undefined) {
+    current = d.hum;
+    $('set').textContent = d.hum;
+    $('mode').textContent = modeText(d.hum);
+    $('mSet').style.left = pos(d.hum);
+  }
   if (d.err !== undefined) showErr(d.err);
   showState(d);
   if (!pending || d.seq !== pending.seq) return;   // nur die eigene seq zählt
@@ -337,14 +341,15 @@ function reported(d) {
   pending = null;
 }
 
-function ready() { return client?.connected && online && Date.now() - lastTele < 15000; }
+function ready() { return client?.connected && online && nanoOnline !== false && Date.now() - lastTele < 15000; }
 
 function render() {
   const age = lastTele ? Math.round((Date.now() - lastTele) / 1000) : null;
   $('conn').textContent = !client?.connected ? 'Keine Verbindung zum Broker, neuer Versuch läuft …'
     : !online ? 'Broker verbunden, ESP32 offline'
+    : nanoOnline === false ? 'ESP32 online, Regler (Nano) nicht erreichbar'
     : age === null ? 'Warte auf Daten …' : `ESP32 online, Daten vor ${age} s`;
-  $('conn').dataset.state = !client?.connected || !online ? 'bad' : ready() ? 'ok' : 'wait';
+  $('conn').dataset.state = !client?.connected || !online || nanoOnline === false ? 'bad' : ready() ? 'ok' : 'wait';
   for (const el of document.querySelectorAll('.live')) el.classList.toggle('stale', !ready());
   const locked = !ready() || !!pending;
   $('send').disabled = locked;
@@ -362,7 +367,7 @@ function render() {
 const holds = [];
 // Halten-zum-Auslösen für Maus, Touch und Tastatur.
 // Die 3 s gelten nur für die Presets. Manuelle Änderung und Offsets (Dialog, 1,2 s halten)
-// und "Fehler zurücksetzen" (einfacher Tipp) bleiben davon unberührt.
+// und "Fehler zurücksetzen" (ebenfalls Dialog) bleiben davon unberührt.
 function bindHold(btn, ms, done) {
   const hint = btn.querySelector('small'), idle = hint?.textContent;
   let timer = null;
@@ -450,7 +455,11 @@ for (const [group, items] of PRESETS) {
   }
   $('presets').append(row);
 }
-$('reset').onclick = () => sendCommand({cmd: 'reset_error'}, 'Fehler zurücksetzen');
+$('reset').onclick = () => {
+  dlgAction = () => sendCommand({cmd: 'reset_error'}, 'Fehler zurücksetzen');
+  $('question').textContent = errCode === 1 ? 'Ist der Außentank nachgefüllt? Dann Fehler zurücksetzen.' : 'Ist der Sensor geprüft? Dann Fehler zurücksetzen.';
+  $('dlg').showModal();
+};
 
 for (const id of ['hOff']) {
   const input = $(id), update = () => $(id + 'V').textContent = fmt(input.value);
