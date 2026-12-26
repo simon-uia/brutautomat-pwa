@@ -98,7 +98,6 @@ input[type=range]{border:0;padding:0;background:none}
   <div class="live stale">
     <section class="card"><span>Temperatur (nur simuliert, der Regler misst keine)</span>
       <div class="big"><span id="temp">–</span> °C</div>
-      <small class="dim" id="tInfo"></small>
       <div class="dim"><small>Laufzeit: <span id="up">–</span></small></div>
     </section>
     <section class="card"><h2>Wasser am Sensor</h2><b class="val" id="water">–</b><small class="dim">Diagnose, ADC-Rohwert: <span id="adc">–</span></small></section>
@@ -112,7 +111,7 @@ input[type=range]{border:0;padding:0;background:none}
     <section class="card row"><div>Fehler<b class="val" id="err">–</b></div><button id="reset" disabled>Fehler zurücksetzen</button></section>
   </div>
   <section class="card">
-    <h2>Feuchteverlauf</h2>
+    <h2>Feuchteverlauf, letzte 5 Stunden</h2>
     <svg id="chart" viewBox="0 0 320 162" role="img" aria-label="Verlauf der Luftfeuchte"></svg>
     <small class="dim">Grün: Istwert, Gelb: Sollwert, gestrichelt: 65 %</small>
     <button id="clear">Verlauf löschen</button>
@@ -124,12 +123,10 @@ input[type=range]{border:0;padding:0;background:none}
     <p id="cmd" role="status"></p>
   </section>
   <section class="card">
-    <h2>Offsets (Korrekturwerte)</h2>
+    <h2>Feuchte-Offset (Korrekturwert)</h2>
     <label for="hOff">Feuchte: <b id="hOffV">0.0</b> %</label>
-    <div class="step"><button id="hOffM" aria-label="Feuchte-Offset kleiner">−</button><input id="hOff" type="range" min="-10" max="10" step="0.1" value="0"><button id="hOffP" aria-label="Feuchte-Offset größer">+</button></div>
-    <label for="tOff">Temperatur: <b id="tOffV">0.0</b> °C</label>
-    <div class="step"><button id="tOffM" aria-label="Temperatur-Offset kleiner">−</button><input id="tOff" type="range" min="-5" max="5" step="0.1" value="0"><button id="tOffP" aria-label="Temperatur-Offset größer">+</button></div>
-    <button id="offSend" class="primary" disabled>Offsets speichern …</button>
+    <div class="step"><button id="hOffM" aria-label="Feuchte-Offset kleiner">−</button><input id="hOff" type="range" min="-30" max="30" step="0.1" value="0"><button id="hOffP" aria-label="Feuchte-Offset größer">+</button></div>
+    <button id="offSend" class="primary" disabled>Offset speichern …</button>
   </section>
   <button id="logout">Abmelden und Zugangsdaten löschen</button>
 </div>
@@ -225,16 +222,17 @@ function showState(d) {
     $(id).classList.toggle('on', !!on);
   }
   // Regler nur nachziehen, wenn sich die bestätigten Werte geändert haben.
-  if (!offs || offs.h !== d.hum_offset || offs.t !== d.temp_offset) {
-    offs = {h: d.hum_offset, t: d.temp_offset};
-    for (const [id, v] of [['hOff', offs.h], ['tOff', offs.t]]) { $(id).value = v; $(id + 'V').textContent = fmt(v); }
+  if (!offs || offs.h !== d.hum_offset) {
+    offs = {h: d.hum_offset};
+    $('hOff').value = offs.h;
+    $('hOffV').textContent = fmt(offs.h);
   }
 }
 
 // Verlauf: ein Punkt alle 30 s, maximal 48 h. Aufgezeichnet wird nur bei geöffneter App.
-const HKEY = 'brutHistory', STEP = 30000, MAXAGE = 48 * 3600e3;
+const HKEY = 'brutHistory', STEP = 30000, MAXAGE = 5 * 3600e3;
 let hist = [];
-try { hist = JSON.parse(localStorage.getItem(HKEY)).filter(p => p.every(Number.isFinite)); } catch {}
+try { hist = JSON.parse(localStorage.getItem(HKEY)).filter(p => p.every(Number.isFinite) && Date.now() - p[0] <= MAXAGE); } catch {}
 
 function record(d) {
   const now = Date.now();
@@ -244,12 +242,25 @@ function record(d) {
   drawChart();
 }
 
+// Der ESP32 zeichnet auch bei geschlossener App auf und liefert 1 Punkt je Minute.
+function mergeHistory(d) {
+  const end = d.t > 1.6e9 ? d.t * 1000 : Date.now();
+  const pts = d.h.map((v, i) => [end - (d.h.length - 1 - i) * 60000, v / 10, d.s[i]]);
+  if (!pts.length) return;
+  let cleared = 0;
+  try { cleared = Number(localStorage.getItem('brutCleared')) || 0; } catch {}
+  hist = [...hist.filter(p => p[0] < pts[0][0] - 30000), ...pts]
+    .filter(p => p.every(Number.isFinite) && p[0] > cleared && Date.now() - p[0] <= MAXAGE);
+  try { localStorage.setItem(HKEY, JSON.stringify(hist)); } catch {}
+  drawChart();
+}
+
 function drawChart() {
-  const now = Date.now(), from = Math.min(hist[0]?.[0] ?? now, now - 600000);
+  const now = Date.now(), from = now - MAXAGE;
   const x = t => (28 + (t - from) / (now - from) * 286).toFixed(1);
   const y = v => 140 - (Math.min(90, Math.max(30, v)) - 30) / 60 * 130;
   // Lücken über 90 s (App war zu) werden nicht verbunden.
-  const path = i => hist.map((p, n) => !n || p[0] - hist[n-1][0] > 90000 ? `M${x(p[0])} ${y(p[i])}h.1` : `L${x(p[0])} ${y(p[i])}`).join('');
+  const path = i => hist.filter(p => p[0] >= from).map((p, n, a) => !n || p[0] - a[n-1][0] > 90000 ? `M${x(p[0])} ${y(p[i])}h.1` : `L${x(p[0])} ${y(p[i])}`).join('');
   const time = t => new Date(t).toLocaleTimeString('de-DE', {hour:'2-digit', minute:'2-digit'});
   $('chart').innerHTML = [30, 50, 65, 90].map(v => `<line class="${v === 65 ? 'split' : ''}" x1="28" x2="314" y1="${y(v)}" y2="${y(v)}"/><text x="4" y="${y(v) + 4}">${v}</text>`).join('')
     + `<path class="target" d="${path(2)}"/><path class="actual" d="${path(1)}"/>`
@@ -268,7 +279,7 @@ function connect(c) {
     reconnectPeriod: 4000, connectTimeout: 10000,
     queueQoSZero: false          // nie alte Befehle nachträglich senden
   });
-  client.on('connect', () => client.subscribe(['telemetry','state/reported','status'].map(t => BASE + t), {qos:1}));
+  client.on('connect', () => client.subscribe(['telemetry','state/reported','status','history'].map(t => BASE + t), {qos:1}));
   client.on('close', () => { online = false; lastTele = 0; });
   client.on('error', e => {
     if ([4,5,134,135].includes(e.code)) {   // falsche Zugangsdaten
@@ -280,6 +291,7 @@ function connect(c) {
     const t = topic.slice(BASE.length), s = payload.toString();
     if (t === 'status') { online = s === 'online'; if (!online) lastTele = 0; return render(); }
     let d; try { d = JSON.parse(s); } catch { return; }
+    if (t === 'history') return mergeHistory(d);
     if (t === 'telemetry') telemetry(d); else reported(d);
     render();
   });
@@ -301,7 +313,6 @@ function telemetry(d) {
   $('sim').hidden = !d.sim;
   const info = (raw, off, unit) => raw === undefined || off === undefined ? '' : `Rohwert ${raw.toFixed(1)} ${unit}, Offset ${fmt(off)} ${unit}`;
   $('hInfo').textContent = info(d.hum_raw, offs?.h, '%');
-  $('tInfo').textContent = info(d.temp_raw, offs?.t, '°C');
   record(d);
   showErr(d.err);
   $('up').textContent = `${Math.floor(d.up/3600)} h ${Math.floor(d.up/60)%60} min`;
@@ -319,7 +330,7 @@ function reported(d) {
   if (!pending || d.seq !== pending.seq) return;   // nur die eigene seq zählt
   clearTimeout(pending.timer);
   if (!d.ok) say(`Abgelehnt: ${d.error}. Es bleibt beim bisherigen Wert.`, true);
-  else if (pending.offsets) say(`Bestätigt: Offsets Feuchte ${fmt(d.hum_offset)} %, Temperatur ${fmt(d.temp_offset)} °C`);
+  else if (pending.offsets) say(`Bestätigt: Feuchte-Offset ${fmt(d.hum_offset)} %`);
   else if (!pending.reset) say(`Bestätigt: Sollwert ${d.hum} %, ${modeText(d.hum)}`);
   else if (d.err) say('Zurückgesetzt, aber die Fehlerursache besteht noch.', true);
   else say('Bestätigt: Fehler zurückgesetzt.');
@@ -441,16 +452,16 @@ for (const [group, items] of PRESETS) {
 }
 $('reset').onclick = () => sendCommand({cmd: 'reset_error'}, 'Fehler zurücksetzen');
 
-for (const id of ['hOff', 'tOff']) {
+for (const id of ['hOff']) {
   const input = $(id), update = () => $(id + 'V').textContent = fmt(input.value);
   input.oninput = update;
   $(id + 'M').onclick = () => { input.stepDown(); update(); };
   $(id + 'P').onclick = () => { input.stepUp(); update(); };
 }
 $('offSend').onclick = () => {
-  const h = Math.round($('hOff').value * 10) / 10, t = Math.round($('tOff').value * 10) / 10;
-  dlgAction = () => sendCommand({cmd: 'set_offsets', hum_offset: h, temp_offset: t}, 'Offsets speichern');
-  $('question').textContent = `Offsets speichern? Feuchte ${fmt(h)} %, Temperatur ${fmt(t)} °C`;
+  const h = Math.round($('hOff').value * 10) / 10;
+  dlgAction = () => sendCommand({cmd: 'set_offsets', hum_offset: h}, 'Offset speichern');
+  $('question').textContent = `Feuchte-Offset ${fmt(h)} % speichern?`;
   $('dlg').showModal();
 };
 
@@ -470,7 +481,7 @@ $('preview').onclick = () => {
 $('clear').onclick = () => {
   if (!confirm('Verlauf wirklich löschen?')) return;
   hist = [];
-  try { localStorage.removeItem(HKEY); } catch {}
+  try { localStorage.removeItem(HKEY); localStorage.setItem('brutCleared', Date.now()); } catch {}
   drawChart();
 };
 drawChart();
