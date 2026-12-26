@@ -56,6 +56,11 @@ dialog::backdrop{background:#000a}
 #chart .split{stroke:var(--dim);stroke-dasharray:4 4}
 #chart path{fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 #chart .actual{stroke:var(--teal)}#chart .target{stroke:var(--warn)}
+input[type=range]{border:0;padding:0;background:none}
+.badge{margin:4px 0;padding:2px 12px;border:1px solid var(--line);border-radius:99px}
+.badge.on{background:var(--ok);color:var(--card)}
+#lcd{margin:4px 0 10px;padding:12px;border-radius:10px;background:#1746b5;color:#fff;font:700 clamp(1.3rem,7vw,2rem) ui-monospace,monospace;text-align:right}
+#lcdBar{background:var(--teal)}
 #toast{position:fixed;left:16px;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));max-width:408px;margin:auto;padding:12px;border:2px solid var(--teal);border-radius:12px;background:var(--card);text-align:center;pointer-events:none}
 </style>
 </head>
@@ -74,24 +79,36 @@ dialog::backdrop{background:#000a}
 </section>
 <div id="app" hidden>
   <div id="conn" class="pill" role="status">Verbinde …</div>
+  <small id="sim" class="dim" hidden>Simulierte Werte (Testaufbau)</small>
   <section class="card live stale">
     <span>Luftfeuchte</span>
     <div class="big"><span id="hum">–</span> %</div>
+    <small class="dim" id="hInfo"></small>
     <div class="scale"><i id="mSet" title="Sollwert"></i><i id="mHum" title="Istwert"></i></div>
     <div class="row dim"><small>30 %</small><small>Teilung 65 %</small><small>90 %</small></div>
     <div class="row"><span>Soll <b id="set">–</b> %</span><b id="mode">–</b></div>
   </section>
+  <section class="card live stale"><h2>Display unten rechts</h2>
+    <div id="lcd">–</div><b id="msg">–</b>
+    <div class="bar" hidden><i id="lcdBar"></i></div>
+    <div class="dim"><small id="msgAge"></small></div>
+    <button id="preview">Alle Meldungen als Vorschau</button>
+  </section>
   <section class="card"><h2>Presets <small class="dim">3 s gedrückt halten</small></h2><div id="presets"></div></section>
   <div class="live stale">
-    <section class="card">
-      <div class="row"><h2>Wasserstand</h2><b id="wLabel">–</b></div>
-      <div class="bar"><i id="wFill"></i></div>
-      <div class="row dim"><small id="wPct">–</small><small>ADC: <span id="adc">–</span></small></div>
+    <section class="card"><span>Temperatur (nur simuliert, der Regler misst keine)</span>
+      <div class="big"><span id="temp">–</span> °C</div>
+      <small class="dim" id="tInfo"></small>
+      <div class="dim"><small>Laufzeit: <span id="up">–</span></small></div>
     </section>
-    <div class="grid">
-      <div class="card">Temperatur<b class="val" id="temp">–</b></div>
-      <div class="card">Laufzeit<b class="val" id="up">–</b></div>
-    </div>
+    <section class="card"><h2>Wasser am Sensor</h2><b class="val" id="water">–</b><small class="dim">Diagnose, ADC-Rohwert: <span id="adc">–</span></small></section>
+    <section class="card"><h2>Aktoren</h2>
+      <div class="row">Luftpumpe<b class="badge" id="air">–</b></div>
+      <div class="row">Wasserpumpe<b class="badge" id="pump">–</b></div>
+      <div class="row">Magnetventil<b class="badge" id="valve">–</b></div>
+      <div class="row">Heizung (nur Statussignal)<b class="badge" id="heater">–</b></div>
+      <div class="row">Fehler-LED<b class="badge" id="led">–</b></div>
+    </section>
     <section class="card row"><div>Fehler<b class="val" id="err">–</b></div><button id="reset" disabled>Fehler zurücksetzen</button></section>
   </div>
   <section class="card">
@@ -105,6 +122,14 @@ dialog::backdrop{background:#000a}
     <div class="step"><button id="minus" aria-label="weniger">−</button><input id="target" type="number" min="30" max="90" value="55" inputmode="numeric"><button id="plus" aria-label="mehr">+</button></div>
     <button id="send" class="primary" disabled>Sollwert ändern …</button>
     <p id="cmd" role="status"></p>
+  </section>
+  <section class="card">
+    <h2>Offsets (Korrekturwerte)</h2>
+    <label for="hOff">Feuchte: <b id="hOffV">0.0</b> %</label>
+    <div class="step"><button id="hOffM" aria-label="Feuchte-Offset kleiner">−</button><input id="hOff" type="range" min="-10" max="10" step="0.1" value="0"><button id="hOffP" aria-label="Feuchte-Offset größer">+</button></div>
+    <label for="tOff">Temperatur: <b id="tOffV">0.0</b> °C</label>
+    <div class="step"><button id="tOffM" aria-label="Temperatur-Offset kleiner">−</button><input id="tOff" type="range" min="-5" max="5" step="0.1" value="0"><button id="tOffP" aria-label="Temperatur-Offset größer">+</button></div>
+    <button id="offSend" class="primary" disabled>Offsets speichern …</button>
   </section>
   <button id="logout">Abmelden und Zugangsdaten löschen</button>
 </div>
@@ -121,7 +146,7 @@ dialog::backdrop{background:#000a}
 'use strict';
 const $ = id => document.getElementById(id);
 const BASE = 'brutautomat/', KEY = 'brutBroker';
-const ERR = {0:'Keiner', 1:'Temperatur', 2:'Feuchte ±10 %'};
+const ERR = {0:'Keiner', 1:'Tank leer', 2:'Sensorausfall DHT22'};
 // Preset-Werte hier anpassen (ganze Zahlen 30–90 %). Ab 65 % regelt der ESP32 im Modus ≥ 65 %.
 const PRESETS = [
   ['Hühner', [['Vorbrut', 50], ['Schlupf', 65]]],
@@ -140,19 +165,70 @@ const say = (text, bad) => {
   toastTimer = setTimeout(() => $('toast').hidden = true, 4000);
 };
 
-// Wasserstand kalibrieren: Rohwert bei trockenem und bei vollem Sensor ablesen und eintragen.
-// Die Richtung ist egal: ADC_WET darf auch kleiner als ADC_DRY sein.
-const ADC_DRY = 150, ADC_WET = 700;
-const WATER_LOW = 40, WATER_CRIT = 15;   // Schwellen in Prozent
+// Klartext zur LCD-Meldung unten rechts (im Kommentar: Text am Display).
+const MESSAGES = {
+  ready: 'Bereit, keine Aktion nötig',                                  // Bereit
+  pump: 'Wasser wird aus dem Außentank gepumpt, noch {t}',              // Pump Ns
+  tank_full: 'Becken voll: maximaler Wasserstand erreicht',             // Tank voll
+  wait: 'Wartezeit nach dem Pumpen, noch {t}',                          // Warte Nm/Ns
+  filling: 'Becken wird aus dem Außentank aufgefüllt',                  // Fuellen..
+  assist: 'Wasserpumpe hilft kurz nach, weil Luft allein nicht reicht', // Nachhilfe
+  air_max: 'Luftpumpe läuft auf höchster Stufe',                        // Luft Max!
+  air_help: 'Luftpumpe unterstützt die Befeuchtung',                    // LuftHilfe
+  water_on: 'Wasserpumpe befeuchtet gerade',                            // Wasser an
+  air_fine: 'Luftpumpe regelt fein nach',                               // Luft fein
+  reached: 'Sollwert erreicht',                                         // Soll err.
+  drain: 'Bitte die Wanne leeren und danach den Taster am Gerät drücken', // Wanne leeren! OK
+  hum_high: 'Luftfeuchte viel zu hoch (mindestens 20 Prozentpunkte über Soll)',     // Luftfeuchte hoch
+  hum_low: 'Luftfeuchte viel zu niedrig (mindestens 20 Prozentpunkte unter Soll)',  // Luftfeuchte nied
+  err_tank: 'Fehler: Tank leer. Bitte den Außentank nachfüllen.',       // ERR: Tank leer
+  err_dht: 'Fehler: Feuchtesensor DHT22 ausgefallen'                    // ERR: DHT Ausfall
+};
+// Originaltexte wie am LCD, {n} ist der Countdown.
+const LCD = {
+  ready: 'Bereit', pump: 'Pump {n}', tank_full: 'Tank voll', wait: 'Warte {n}', filling: 'Fuellen..',
+  assist: 'Nachhilfe', air_max: 'Luft Max!', air_help: 'LuftHilfe', water_on: 'Wasser an', air_fine: 'Luft fein',
+  reached: 'Soll err.', drain: 'Wanne leeren! OK', hum_high: 'Luftfeuchte hoch', hum_low: 'Luftfeuchte nied',
+  err_tank: 'ERR: Tank leer', err_dht: 'ERR: DHT Ausfall'
+};
+let lcdState = {key: null, sec: 0, at: 0}, preview = null;
 
-function showWater(adc) {
-  const p = Math.round(Math.min(100, Math.max(0, (adc - ADC_DRY) / (ADC_WET - ADC_DRY) * 100)));
-  const [text, color] = p < WATER_CRIT ? ['Kritisch', 'var(--bad)'] : p < WATER_LOW ? ['Nachfüllen', 'var(--warn)'] : ['OK', 'var(--ok)'];
-  $('adc').textContent = adc;
-  $('wPct').textContent = `ca. ${p} %`;
-  $('wLabel').textContent = text;
-  $('wLabel').style.color = $('wFill').style.background = color;
-  $('wFill').style.width = p + '%';
+// Läuft jede Sekunde: der Countdown zählt zwischen zwei Meldungen des ESP32 selbst weiter.
+function drawLcd() {
+  const key = preview ?? lcdState.key;
+  if (!key) { $('lcd').textContent = '–'; return; }
+  const left = preview ? (key === 'pump' ? 10 : 3600) : Math.max(1, lcdState.sec - Math.floor((Date.now() - lcdState.at) / 1000));
+  const n = key === 'wait' && left >= 60 ? `${Math.ceil(left / 60)}m` : `${left}s`;
+  $('lcd').textContent = (LCD[key] ?? key).replace('{n}', n);
+  $('msg').textContent = (MESSAGES[key] ?? `Unbekannte Meldung: ${key}`).replace('{t}', duration(left));
+  $('lcdBar').parentElement.hidden = key !== 'pump';
+  $('lcdBar').style.width = Math.min(100, left * 10) + '%';   // Pumpstoß dauert 10 s
+}
+const duration = s => s >= 60 ? `${Math.ceil(s / 60)} Minuten` : `${s} Sekunden`;
+const fmt = v => (v > 0 ? '+' : '') + Number(v).toFixed(1);
+let offs = null;   // vom ESP32 bestätigte Offsets
+
+function showState(d) {
+  if (d.msg === undefined) { $('msg').textContent = 'Keine Meldung. ESP32 bitte neu flashen.'; return; }
+  lcdState = {key: d.msg, sec: d.msg_s ?? 0, at: Date.now()};
+  $('water').textContent = d.water ? 'Wasser liegt am Sensor an (Maximalstand erreicht)' : 'Kein Wasser am Sensor (unter Maximalstand)';
+  $('water').style.color = d.water ? 'var(--ok)' : 'var(--warn)';
+  const outputs = {
+    air: [d.air > 0, d.air > 0 ? `AN (PWM ${d.air})` : 'AUS'],
+    pump: [d.pump, d.pump ? 'AN' : 'AUS'],
+    valve: [d.valve, d.valve ? 'Außentank ansaugen' : 'Kreislauf'],
+    heater: [d.heater, d.heater ? 'AN' : 'AUS'],
+    led: [d.led, d.led ? 'AN' : 'AUS']
+  };
+  for (const [id, [on, text]] of Object.entries(outputs)) {
+    $(id).textContent = text;
+    $(id).classList.toggle('on', !!on);
+  }
+  // Regler nur nachziehen, wenn sich die bestätigten Werte geändert haben.
+  if (!offs || offs.h !== d.hum_offset || offs.t !== d.temp_offset) {
+    offs = {h: d.hum_offset, t: d.temp_offset};
+    for (const [id, v] of [['hOff', offs.h], ['tOff', offs.t]]) { $(id).value = v; $(id + 'V').textContent = fmt(v); }
+  }
 }
 
 // Verlauf: ein Punkt alle 30 s, maximal 48 h. Aufgezeichnet wird nur bei geöffneter App.
@@ -220,8 +296,12 @@ function telemetry(d) {
   $('hum').textContent = d.hum.toFixed(1);
   $('set').textContent = d.set;
   $('mode').textContent = modeText(d.set);
-  $('temp').textContent = d.temp.toFixed(1) + ' °C';
-  showWater(d.adc);
+  $('temp').textContent = d.temp.toFixed(1);
+  $('adc').textContent = d.adc;
+  $('sim').hidden = !d.sim;
+  const info = (raw, off, unit) => raw === undefined || off === undefined ? '' : `Rohwert ${raw.toFixed(1)} ${unit}, Offset ${fmt(off)} ${unit}`;
+  $('hInfo').textContent = info(d.hum_raw, offs?.h, '%');
+  $('tInfo').textContent = info(d.temp_raw, offs?.t, '°C');
   record(d);
   showErr(d.err);
   $('up').textContent = `${Math.floor(d.up/3600)} h ${Math.floor(d.up/60)%60} min`;
@@ -235,9 +315,11 @@ function reported(d) {
   $('mode').textContent = modeText(d.hum);
   $('mSet').style.left = pos(d.hum);
   if (d.err !== undefined) showErr(d.err);
+  showState(d);
   if (!pending || d.seq !== pending.seq) return;   // nur die eigene seq zählt
   clearTimeout(pending.timer);
-  if (!d.ok) say(`Abgelehnt: ${d.error}. Es bleibt bei ${d.hum} %.`, true);
+  if (!d.ok) say(`Abgelehnt: ${d.error}. Es bleibt beim bisherigen Wert.`, true);
+  else if (pending.offsets) say(`Bestätigt: Offsets Feuchte ${fmt(d.hum_offset)} %, Temperatur ${fmt(d.temp_offset)} °C`);
   else if (!pending.reset) say(`Bestätigt: Sollwert ${d.hum} %, ${modeText(d.hum)}`);
   else if (d.err) say('Zurückgesetzt, aber die Fehlerursache besteht noch.', true);
   else say('Bestätigt: Fehler zurückgesetzt.');
@@ -261,11 +343,14 @@ function render() {
   }
   $('reset').disabled = locked || !errCode;
   $('reset').classList.toggle('alert', !!errCode);
+  $('offSend').disabled = locked || !offs;
+  $('msgAge').textContent = preview ? 'Vorschau, nicht der aktuelle Zustand' : age === null ? '' : `Stand vor ${age} s`;
+  drawLcd();
 }
 
 const holds = [];
 // Halten-zum-Auslösen für Maus, Touch und Tastatur.
-// Die 3 s gelten nur für die Presets. Die manuelle Änderung (Dialog, 1,2 s halten)
+// Die 3 s gelten nur für die Presets. Manuelle Änderung und Offsets (Dialog, 1,2 s halten)
 // und "Fehler zurücksetzen" (einfacher Tipp) bleiben davon unberührt.
 function bindHold(btn, ms, done) {
   const hint = btn.querySelector('small'), idle = hint?.textContent;
@@ -304,7 +389,7 @@ const sendTarget = hum => sendCommand({hum}, `${hum} %`);
 function sendCommand(data, label) {
   if (!ready() || pending) return say('Nicht gesendet: ESP32 nicht erreichbar.', true);
   const seq = crypto.getRandomValues(new Uint32Array(1))[0] || 1;
-  pending = {seq, reset: data.cmd === 'reset_error', timer: setTimeout(() => {
+  pending = {seq, reset: data.cmd === 'reset_error', offsets: data.cmd === 'set_offsets', timer: setTimeout(() => {
     pending = null; render();
     say('Keine Bestätigung erhalten. Anzeige prüfen und ggf. erneut senden.', true);
   }, 15000)};
@@ -318,15 +403,16 @@ function sendCommand(data, label) {
 $('send').onclick = () => {
   const v = Number($('target').value);
   if (!Number.isInteger(v) || v < 30 || v > 90) return say('Bitte eine ganze Zahl von 30 bis 90 eingeben.', true);
-  $('dlg').dataset.value = v;
+  dlgAction = () => sendTarget(v);
   const change = current !== null && (current < 65) !== (v < 65) ? ` Der Modus wechselt zu „${modeText(v)}“.` : '';
-  $('question').textContent = `Soll-Feuchte von ${current} % auf ${v} % ändern?${change}`;
+  $('question').textContent = `Soll-Feuchte von ${current} % auf ${v} % ändern?${change}${current >= 65 && v < 65 ? ' Danach die Wanne leeren und am Gerät bestätigen.' : ''}`;
   $('dlg').showModal();
 };
 for (const [id, step] of [['minus',-1],['plus',1]])
   $(id).onclick = () => $('target').value = Math.min(90, Math.max(30, Number($('target').value) + step));
 
-const stopDialogHold = bindHold($('hold'), 1200, () => { sendTarget(Number($('dlg').dataset.value)); $('dlg').close(); });
+let dlgAction;
+const stopDialogHold = bindHold($('hold'), 1200, () => { dlgAction(); $('dlg').close(); });
 $('cancel').onclick = () => $('dlg').close();
 $('dlg').onclose = stopDialogHold;
 
@@ -354,6 +440,32 @@ for (const [group, items] of PRESETS) {
   $('presets').append(row);
 }
 $('reset').onclick = () => sendCommand({cmd: 'reset_error'}, 'Fehler zurücksetzen');
+
+for (const id of ['hOff', 'tOff']) {
+  const input = $(id), update = () => $(id + 'V').textContent = fmt(input.value);
+  input.oninput = update;
+  $(id + 'M').onclick = () => { input.stepDown(); update(); };
+  $(id + 'P').onclick = () => { input.stepUp(); update(); };
+}
+$('offSend').onclick = () => {
+  const h = Math.round($('hOff').value * 10) / 10, t = Math.round($('tOff').value * 10) / 10;
+  dlgAction = () => sendCommand({cmd: 'set_offsets', hum_offset: h, temp_offset: t}, 'Offsets speichern');
+  $('question').textContent = `Offsets speichern? Feuchte ${fmt(h)} %, Temperatur ${fmt(t)} °C`;
+  $('dlg').showModal();
+};
+
+$('preview').onclick = () => {
+  if (preview) return;
+  const keys = Object.keys(LCD);
+  let i = 0;
+  preview = keys[0];
+  render();
+  const timer = setInterval(() => {
+    preview = keys[++i] ?? null;
+    if (!preview) { clearInterval(timer); if (!lcdState.key) $('msg').textContent = '–'; }
+    render();
+  }, 1500);
+};
 
 $('clear').onclick = () => {
   if (!confirm('Verlauf wirklich löschen?')) return;
