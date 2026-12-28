@@ -50,12 +50,19 @@ b.val{display:block;font-size:1.4rem}
 .step input{text-align:center;font-size:1.5rem;margin-top:10px}
 dialog{border:0;width:min(92vw,400px)}
 dialog::backdrop{background:#000a}
-#chart{width:100%;height:auto}
-#chart text{fill:var(--dim);font-size:10px}
-#chart line{stroke:var(--line)}
-#chart .split{stroke:var(--dim);stroke-dasharray:4 4}
-#chart path{fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-#chart .actual{stroke:var(--teal)}#chart .target{stroke:var(--warn)}
+.chart{width:100%;height:auto;touch-action:pan-y;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.chart text{fill:var(--dim);font-size:9px}
+.chart line{stroke:var(--line);stroke-width:.5}
+.chart path{fill:none;stroke:var(--teal);stroke-width:1;stroke-linecap:round;stroke-linejoin:round}
+.chart .split{stroke:var(--dim);stroke-dasharray:3 4}
+.chart line.soll{stroke:var(--warn);stroke-width:1}
+.chart line.err{stroke:var(--bad);stroke-width:1.2}
+.chart text.soll{fill:var(--warn);font-weight:600}
+.chart text.err{fill:var(--bad);font-weight:700}
+.chart text.soll,.chart text.err{paint-order:stroke;stroke:var(--card);stroke-width:2.5px}
+.chart line.cross{stroke:var(--ink);stroke-width:.6}
+.chart circle{fill:var(--ink)}
+.zoom{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
 input[type=range]{border:0;padding:0;background:none}
 .badge{margin:4px 0;padding:2px 12px;border:1px solid var(--line);border-radius:99px}
 .badge.on{background:var(--ok);color:var(--card)}
@@ -109,9 +116,16 @@ input[type=range]{border:0;padding:0;background:none}
     <section class="card row"><div>Fehler<b class="val" id="err">–</b></div><button id="reset" disabled>Fehler zurücksetzen</button></section>
   </div>
   <section class="card">
-    <h2>Feuchteverlauf, letzte 5 Stunden</h2>
-    <svg id="chart" viewBox="0 0 320 162" role="img" aria-label="Verlauf der Luftfeuchte"></svg>
-    <small class="dim">Grün: Istwert, Gelb: Sollwert, gestrichelt: 65 %</small>
+    <h2>Luftfeuchte, letzte 10 Stunden</h2>
+    <svg class="chart" id="chartH" viewBox="0 0 360 200" role="img" aria-label="Verlauf Luftfeuchte"></svg>
+    <div class="zoom" id="zoomH"><button data-z="0.5">Zoom +</button><button data-z="2">Zoom −</button><button data-z="0">10 h</button></div>
+    <p class="dim" id="infoH">Antippen zeigt den Wert. Zwei Finger zoomen, Ziehen verschiebt.</p>
+  </section>
+  <section class="card">
+    <h2>Temperatur, letzte 10 Stunden</h2>
+    <svg class="chart" id="chartT" viewBox="0 0 360 200" role="img" aria-label="Verlauf Temperatur"></svg>
+    <div class="zoom" id="zoomT"><button data-z="0.5">Zoom +</button><button data-z="2">Zoom −</button><button data-z="0">10 h</button></div>
+    <p class="dim" id="infoT">Antippen zeigt den Wert. Zwei Finger zoomen, Ziehen verschiebt.</p>
     <button id="clear">Verlauf löschen</button>
   </section>
   <section class="card">
@@ -231,43 +245,158 @@ function showState(d) {
   }
 }
 
-// Verlauf: ein Punkt alle 30 s, maximal 48 h. Aufgezeichnet wird nur bei geöffneter App.
-const HKEY = 'brutHistory', STEP = 30000, MAXAGE = 5 * 3600e3;
-let hist = [];
-try { hist = JSON.parse(localStorage.getItem(HKEY)).filter(p => p.every(Number.isFinite) && Date.now() - p[0] <= MAXAGE); } catch {}
+// ---------- Verlauf: 10 Stunden, zoombar ----------
+const HKEY = 'brutHist2', EKEY = 'brutEvents', STEP = 10000, MAXAGE = 10 * 3600e3, MINSPAN = 5 * 60e3, GAP = 150000;
+const ERRNAMES = {1: 'Tank leer', 2: 'Sensor DHT22'};
+const readList = key => { try { return JSON.parse(localStorage.getItem(key)).filter(p => Date.now() - p[0] <= MAXAGE); } catch { return []; } };
+let hist = readList(HKEY), events = readList(EKEY);   // [Zeit, Feuchte, Temperatur] / [Zeit, 0=Soll 1=Fehler, Wert]
+const store = () => { try { localStorage.setItem(HKEY, JSON.stringify(hist)); localStorage.setItem(EKEY, JSON.stringify(events)); } catch {} };
+const cleared = () => { try { return Number(localStorage.getItem('brutCleared')) || 0; } catch { return 0; } };
+const clock = (t, sec) => new Date(t).toLocaleTimeString('de-DE', {hour:'2-digit', minute:'2-digit', ...(sec && {second:'2-digit'})});
 
 function record(d) {
   const now = Date.now();
   if (hist.length && now - hist.at(-1)[0] < STEP) return;
-  hist = [...hist, [now, d.hum, d.set]].filter(p => now - p[0] <= MAXAGE);
-  try { localStorage.setItem(HKEY, JSON.stringify(hist)); } catch {}
-  drawChart();
+  hist = [...hist, [now, d.hum, d.temp ?? null]].filter(p => now - p[0] <= MAXAGE);
+  store(); drawCharts();
 }
 
-// Der ESP32 zeichnet auch bei geschlossener App auf und liefert 1 Punkt je Minute.
+// Der ESP32 zeichnet auch bei geschlossener App auf. Seine Punkte füllen nur die Lücken.
 function mergeHistory(d) {
-  const end = d.t > 1.6e9 ? d.t * 1000 : Date.now();
-  const pts = d.h.map((v, i) => [end - (d.h.length - 1 - i) * 60000, v / 10, d.s[i]]);
-  if (!pts.length) return;
-  let cleared = 0;
-  try { cleared = Number(localStorage.getItem('brutCleared')) || 0; } catch {}
-  hist = [...hist.filter(p => p[0] < pts[0][0] - 30000), ...pts]
-    .filter(p => p.every(Number.isFinite) && p[1] >= 0 && p[0] > cleared && Date.now() - p[0] <= MAXAGE);
-  try { localStorage.setItem(HKEY, JSON.stringify(hist)); } catch {}
-  drawChart();
+  if (!d.h || !d.c || !d.e) return;
+  const now = Date.now(), sent = d.t > 1.6e9 ? d.t * 1000 : now, min = Math.max(cleared(), now - MAXAGE);
+  const end = sent - d.a * 1000;
+  let j = 0;
+  const add = d.h.map((v, i) => [end - (d.h.length - 1 - i) * 60000, v < 0 ? null : v / 10, d.c[i] <= -9999 ? null : d.c[i] / 10])
+    .filter(p => {
+      while (j < hist.length && hist[j][0] < p[0] - 45000) j++;
+      return p[0] > min && (p[1] !== null || p[2] !== null) && !(hist[j]?.[0] <= p[0] + 45000);
+    });
+  hist = [...hist, ...add].sort((a, b) => a[0] - b[0]);
+  for (const [age, type, value] of d.e) {
+    const t = sent - age * 1000;
+    if (t <= min) continue;
+    events = events.filter(e => !(e[1] === type && Math.abs(e[0] - t) < 8000));
+    events.push([t, type, Number(value)]);
+  }
+  events = events.filter(e => now - e[0] <= MAXAGE);
+  store(); drawCharts();
 }
 
-function drawChart() {
-  const now = Date.now(), from = now - MAXAGE;
-  const x = t => (28 + (t - from) / (now - from) * 286).toFixed(1);
-  const y = v => 140 - (Math.min(90, Math.max(30, v)) - 30) / 60 * 130;
-  // Lücken über 90 s (App war zu) werden nicht verbunden.
-  const path = i => hist.filter(p => p[0] >= from).map((p, n, a) => !n || p[0] - a[n-1][0] > 90000 ? `M${x(p[0])} ${y(p[i])}h.1` : `L${x(p[0])} ${y(p[i])}`).join('');
-  const time = t => new Date(t).toLocaleTimeString('de-DE', {hour:'2-digit', minute:'2-digit'});
-  $('chart').innerHTML = [30, 50, 65, 90].map(v => `<line class="${v === 65 ? 'split' : ''}" x1="28" x2="314" y1="${y(v)}" y2="${y(v)}"/><text x="4" y="${y(v) + 4}">${v}</text>`).join('')
-    + `<path class="target" d="${path(2)}"/><path class="actual" d="${path(1)}"/>`
-    + `<text x="28" y="158">${time(from)}</text><text x="314" y="158" text-anchor="end">${time(now)}</text>`;
+function createChart(n, col, unit, minRange, withSoll) {
+  const svg = $('chart' + n), info = $('info' + n);
+  const W = 360, H = 200, L = 34, R = 8, T = 8, B = 20;
+  let from = null, span = MAXAGE, sel = null;   // from === null: läuft mit der Uhr mit
+  const range = () => from === null ? [Date.now() - span, Date.now()] : [from, from + span];
+  const eventText = e => e[1] === 1 ? `Fehler: ${ERRNAMES[e[2]] ?? e[2]}` : `Soll ändert sich auf ${e[2]} %`;
+  const shown = e => e[1] === 1 || withSoll;
+  const comma = (v, d) => v.toFixed(d).replace('.', ',');
+
+  function setRange(a, newSpan) {
+    const now = Date.now();
+    span = Math.min(MAXAGE, Math.max(MINSPAN, newSpan));
+    a = Math.max(now - MAXAGE, Math.min(a, now - span));
+    from = span >= MAXAGE || a >= now - span - 1000 ? null : a;
+    draw();
+  }
+  const zoom = (factor, center) => {
+    const [a] = range(), s = Math.min(MAXAGE, Math.max(MINSPAN, span * factor));
+    setRange(center - (center - a) * (s / span), s);
+  };
+  const timeAt = clientX => {
+    const r = svg.getBoundingClientRect(), [a] = range();
+    return a + ((clientX - r.left) / r.width * W - L) / (W - L - R) * span;
+  };
+
+  function draw() {
+    const [a, b] = range();
+    const visible = hist.filter(p => p[col] !== null && p[0] >= a && p[0] <= b).map(p => p[col]);
+    let lo = visible.length ? Math.min(...visible) : (col === 1 ? 55 : 37), hi = visible.length ? Math.max(...visible) : lo;
+    const height = Math.max(hi - lo, minRange) * 1.2, mid = (lo + hi) / 2;
+    lo = mid - height / 2; hi = mid + height / 2;
+    const x = t => +(L + (t - a) / span * (W - L - R)).toFixed(1);
+    const y = v => +(H - B - (v - lo) / (hi - lo) * (H - T - B)).toFixed(1);
+    const yStep = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20].find(v => height / v <= 6) ?? 20;
+    const xStep = [1, 2, 5, 10, 15, 30, 60, 120, 180].map(m => m * 60000).find(v => span / v <= 5) ?? 7200000;
+    const tz = new Date().getTimezoneOffset() * 60000;
+
+    let out = `<clipPath id="clip${n}"><rect x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}"/></clipPath>`;
+    for (let i = Math.ceil(lo / yStep); i * yStep <= hi; i++)
+      out += `<line x1="${L}" x2="${W - R}" y1="${y(i * yStep)}" y2="${y(i * yStep)}"/><text x="${L - 4}" y="${y(i * yStep) + 3}" text-anchor="end">${comma(i * yStep, yStep < 1 ? 1 : 0)}</text>`;
+    for (let t = Math.ceil((a - tz) / xStep) * xStep + tz; t <= b; t += xStep)
+      out += `<line x1="${x(t)}" x2="${x(t)}" y1="${T}" y2="${H - B}"/>` + (x(t) > L + 10 && x(t) < W - R - 10 ? `<text x="${x(t)}" y="${H - 7}" text-anchor="middle">${clock(t)}</text>` : '');
+
+    let path = '', dots = '', prev = null;
+    for (const p of hist) {
+      if (p[col] === null || p[0] < a - GAP || p[0] > b + GAP) continue;
+      const start = prev === null || p[0] - prev > GAP;
+      path += (start ? 'M' : 'L') + x(p[0]) + ' ' + y(p[col]) + (start ? 'h.1' : '');
+      if (span <= 20 * 60000) dots += `<circle cx="${x(p[0])}" cy="${y(p[col])}" r="1.2"/>`;
+      prev = p[0];
+    }
+    const split = col === 1 && lo < 65 && hi > 65 ? `<line class="split" x1="${L}" x2="${W - R}" y1="${y(65)}" y2="${y(65)}"/>` : '';
+    out += `<g clip-path="url(#clip${n})">${split}<path d="${path}"/>${dots}</g>`;
+
+    for (const e of events) {
+      if (!shown(e) || e[0] < a || e[0] > b) continue;
+      const cls = e[1] === 1 ? 'err' : 'soll', ex = x(e[0]);
+      out += `<line class="${cls}" x1="${ex}" x2="${ex}" y1="${T}" y2="${H - B}"/><text class="${cls}" transform="translate(${ex > W - 22 ? ex - 11 : ex + 3} ${T + 3}) rotate(90)">${eventText(e)}</text>`;
+    }
+    if (sel && sel[0] >= a && sel[0] <= b)
+      out += `<line class="cross" x1="${x(sel[0])}" x2="${x(sel[0])}" y1="${T}" y2="${H - B}"/><circle cx="${x(sel[0])}" cy="${y(sel[col])}" r="3"/>`;
+    svg.innerHTML = out;
+  }
+
+  function pick(clientX) {
+    const t = timeAt(clientX), [a, b] = range(), near = span * 9 / (W - L - R);
+    sel = null;
+    for (const p of hist)
+      if (p[col] !== null && p[0] >= a && p[0] <= b && (!sel || Math.abs(p[0] - t) < Math.abs(sel[0] - t))) sel = p;
+    const marks = events.filter(e => shown(e) && Math.abs(e[0] - t) < near).map(e => `${clock(e[0], true)} ${eventText(e)}`);
+    info.textContent = [sel ? `${clock(sel[0], true)} Uhr: ${comma(sel[col], 1)} ${unit}` : 'Hier gibt es keinen Messwert.', ...marks].join(' · ');
+    draw();
+  }
+
+  const pointers = new Map();
+  let moved = 0;
+  svg.onpointerdown = e => {
+    if (!pointers.size) moved = 0;
+    pointers.set(e.pointerId, [e.clientX, e.clientY]);
+    svg.setPointerCapture(e.pointerId);
+  };
+  svg.onpointermove = e => {
+    const old = pointers.get(e.pointerId);
+    if (!old) return;
+    const before = [...pointers.values()];
+    pointers.set(e.pointerId, [e.clientX, e.clientY]);
+    const after = [...pointers.values()];
+    const dist = p => Math.hypot(p[0][0] - p[1][0], p[0][1] - p[1][1]);
+    if (after.length === 2) {
+      moved = 99;
+      if (dist(before) > 10 && dist(after) > 10) zoom(dist(before) / dist(after), timeAt((after[0][0] + after[1][0]) / 2));
+    } else {
+      const dx = e.clientX - old[0];
+      moved += Math.abs(dx);
+      const px = svg.getBoundingClientRect().width * (W - L - R) / W;
+      if (moved > 8 && span < MAXAGE) setRange(range()[0] - dx / px * span, span);
+    }
+  };
+  svg.onpointerup = e => {
+    if (pointers.size === 1 && moved <= 8) pick(e.clientX);
+    pointers.delete(e.pointerId);
+  };
+  svg.onpointercancel = e => pointers.delete(e.pointerId);
+  svg.onwheel = e => { e.preventDefault(); zoom(e.deltaY > 0 ? 1.25 : 0.8, timeAt(e.clientX)); };
+  for (const btn of $('zoom' + n).children) btn.onclick = () => {
+    const f = Number(btn.dataset.z), [a, b] = range();
+    if (!f) { from = null; span = MAXAGE; return draw(); }
+    // Zoom um den angetippten Punkt, sonst um den neuesten Stand.
+    zoom(f, sel && sel[0] >= a && sel[0] <= b ? sel[0] : b);
+  };
+  return {draw, reset: () => { sel = null; info.textContent = ''; draw(); }};
 }
+const charts = [createChart('H', 1, '%', 3, true), createChart('T', 2, '°C', 1, false)];
+const drawCharts = () => charts.forEach(c => c.draw());
 
 const load = () => { try { return JSON.parse(localStorage.getItem(KEY)); } catch { return null; } };
 
@@ -489,11 +618,12 @@ $('preview').onclick = () => {
 
 $('clear').onclick = () => {
   if (!confirm('Verlauf wirklich löschen?')) return;
-  hist = [];
-  try { localStorage.removeItem(HKEY); localStorage.setItem('brutCleared', Date.now()); } catch {}
-  drawChart();
+  hist = []; events = [];
+  try { localStorage.removeItem(HKEY); localStorage.removeItem(EKEY); localStorage.setItem('brutCleared', Date.now()); } catch {}
+  charts.forEach(c => c.reset());
 };
-drawChart();
+drawCharts();
+setInterval(drawCharts, 30000);
 setInterval(render, 1000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 const saved = load();
