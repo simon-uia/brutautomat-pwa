@@ -68,6 +68,19 @@ input[type=range]{border:0;padding:0;background:none}
 .badge.on{background:var(--ok);color:var(--card)}
 #lcd{margin:4px 0 10px;padding:12px;border-radius:10px;background:#1746b5;color:#fff;font:700 clamp(1.3rem,7vw,2rem) ui-monospace,monospace;text-align:right}
 #lcdBar{background:var(--teal)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.task{display:flex;gap:10px;align-items:center;justify-content:space-between;margin:8px 0;padding:10px;border-radius:12px;background:var(--bg)}
+.task button{width:auto;margin:0}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin:8px 0;text-align:center;font-size:.72rem}
+.cal button{margin:0;min-height:54px;padding:2px;font:inherit;line-height:1.3;border-radius:8px}
+.cal .candle,.key.candle{background:#f2c65a;color:#162826}
+.cal .lock,.key.lock{background:#2f5fc4;color:#fff}
+.cal .both{background:linear-gradient(135deg,#f2c65a 50%,#2f5fc4 50%);color:#162826;font-weight:700}
+.cal .hatch,.key.hatch{background:#1e7a46;color:#fff}
+.cal .done,.key.done{background:var(--line);color:var(--dim)}
+.cal .today{border:3px solid var(--ink)}
+.key{display:inline-block;margin:2px 4px 2px 0;padding:1px 8px;border-radius:6px}
+summary{font-weight:600;padding:8px 0;cursor:pointer}
 #toast{position:fixed;left:16px;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));max-width:408px;margin:auto;padding:12px;border:2px solid var(--teal);border-radius:12px;background:var(--card);text-align:center;pointer-events:none}
 </style>
 </head>
@@ -87,6 +100,14 @@ input[type=range]{border:0;padding:0;background:none}
 <div id="app" hidden>
   <div id="conn" class="pill" role="status">Verbinde …</div>
   <small id="sim" class="dim" hidden>Simulierte Werte (Testaufbau)</small>
+  <section class="card" id="brut">
+    <h2>Brutplan</h2>
+    <div id="brutTasks"></div>
+    <label for="brutDate">Brutstart am</label><input type="date" id="brutDate">
+    <div class="two"><button data-start="huhn">Brutstart Huhn</button><button data-start="ente">Brutstart Ente</button></div>
+    <div id="brutCals"></div>
+    <small class="dim" id="brutState"></small>
+  </section>
   <section class="card live stale">
     <span>Luftfeuchte</span>
     <div class="big"><span id="hum">–</span> %</div>
@@ -158,7 +179,7 @@ const BASE = 'brutautomat/', KEY = 'brutBroker';
 const ERR = {0:'Keiner', 1:'Tank leer', 2:'Sensorausfall DHT22'};
 // Preset-Werte hier anpassen (ganze Zahlen 30–90 %). Ab 65 % regelt der ESP32 im Modus ≥ 65 %.
 const PRESETS = [
-  ['Hühner', [['Vorbrut', 50], ['Schlupf', 65]]],
+  ['Hühner', [['Vorbrut', 50], ['Schlupf', 70]]],
   ['Wildenten', [['Vorbrut', 55], ['Schlupf', 75]]]
 ];
 let errCode = 0;
@@ -244,6 +265,141 @@ function showState(d) {
     $('hOffV').textContent = fmt(offs.h);
   }
 }
+
+// ---------- Brutplan: läuft nur nach Datum, unabhängig von ESP32 und Broker ----------
+// Richtwerte, Tag 0 = Eier einlegen. candle = Schiertage, lock = ab diesem Tag nicht mehr drehen.
+const PLANS = {
+  huhn: {name: 'Huhn', days: 21, candle: [7, 14, 18], lock: 18, hum: 70},
+  ente: {name: 'Wildente', days: 28, candle: [7, 14, 25], lock: 25, hum: 75}
+};
+let brut = {}, picked = null, shownDay = '';
+const SPECIES = ['huhn', 'ente'], TASKS = ['schier', 'luft', 'gitter', 'schlupf'];
+// server = letzter Stand vom ESP32, queue = noch nicht bestätigte Änderungen.
+let server = [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0]], queue = [], inFlight = null, espPlan = false;
+const closed = new Set();
+try { const c = JSON.parse(localStorage.getItem('brutSync')); if (c) ({server, queue} = c); } catch {}
+const saveBrut = () => { try { localStorage.setItem('brutSync', JSON.stringify({server, queue})); } catch {} };
+
+function derive() {
+  const state = server.map(a => [...a]);
+  for (const op of queue) {
+    const a = state[op.sp];
+    if (op.op === 'start') a.splice(0, 5, op.d, 0, 0, 0, 0);
+    else if (op.op === 'end') a.fill(0);
+    else a[1 + op.t] = op.v ? a[1 + op.t] | (1 << op.n) : a[1 + op.t] & ~(1 << op.n);
+  }
+  brut = {};
+  state.forEach((a, sp) => {
+    if (!a[0]) return;
+    const done = {};
+    TASKS.forEach((id, t) => { for (let n = 0; n < 32; n++) if (a[1 + t] >>> n & 1) done[`${n}:${id}`] = true; });
+    brut[SPECIES[sp]] = {start: new Date(a[0] * 864e5).toISOString().slice(0, 10), done};
+  });
+}
+function changePlan(op) { queue.push(op); saveBrut(); renderBrut(); flushPlan(); }
+function flushPlan() {
+  if (!espPlan || !queue.length || !client?.connected || !online) return;
+  if (inFlight && Date.now() - inFlight.at < 8000) return;
+  const seq = crypto.getRandomValues(new Uint32Array(1))[0] || 1;
+  inFlight = {seq, at: Date.now()};
+  client.publish(BASE + 'cmd/desired', JSON.stringify({cmd: 'plan', ...queue[0], seq}), {qos: 0, retain: false});
+}
+function syncPlan(d) {
+  if (!d.plan) return;
+  const acked = inFlight && d.seq === inFlight.seq;
+  const changed = JSON.stringify(d.plan) !== JSON.stringify(server) || !espPlan;
+  espPlan = true;
+  server = d.plan;
+  if (acked) { if (!d.ok) say(d.error, true); queue.shift(); inFlight = null; }
+  if (acked || changed) { saveBrut(); renderBrut(); }
+  flushPlan();
+}
+const todayIso = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+const utc = iso => Date.parse(iso + 'T00:00:00Z');
+const dm = ms => { const d = new Date(ms); return `${d.getUTCDate()}.${d.getUTCMonth() + 1}.`; };
+const tasksFor = (p, n) => [
+  p.candle.includes(n) && ['schier', 'Eier schieren', 'S'],
+  n >= 1 && n < p.lock && ['luft', 'Brüter lüften', 'L'],
+  n === p.lock && ['gitter', `Eier unten ins Schlupfgitter legen (nicht mehr drehen), Preset Schlupf ${p.hum} % wählen`, 'G'],
+  n === p.days && ['schlupf', 'Schlupftag: Küken kontrollieren, Deckel möglichst zu lassen', '🐣']
+].filter(Boolean);
+
+function renderBrut() {
+  derive();
+  shownDay = todayIso();
+  const open = [], cals = [];
+  if (!$('brutDate').value) $('brutDate').value = shownDay;
+  $('brutDate').max = shownDay;
+  for (const [key, p] of Object.entries(PLANS)) {
+    document.querySelector(`[data-start="${key}"]`).disabled = !!brut[key];
+    const b = brut[key];
+    if (!b) continue;
+    const start = utc(b.start), today = Math.round((utc(shownDay) - start) / 864e5);
+    const done = (n, id) => !!b.done[`${n}:${id}`];
+    const row = (n, [id, text], label) => `<div class="task"><span>${label}${text}</span><button data-p="${key}" data-k="${n}:${id}">${done(n, id) ? 'Rückgängig' : 'Erledigt'}</button></div>`;
+    for (let n = 1; n <= Math.min(today, p.days); n++)
+      for (const t of tasksFor(p, n))
+        if (!done(n, t[0]) && (n === today || t[0] !== 'luft'))
+          open.push(row(n, t, `<b>${p.name}, Tag ${n}${n < today ? ' (überfällig)' : ''}:</b> `));
+    let cells = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map(w => `<b>${w}</b>`).join('') + '<span></span>'.repeat((new Date(start).getUTCDay() + 6) % 7);
+    for (let n = 0; n <= p.days; n++) {
+      const tasks = tasksFor(p, n), candle = p.candle.includes(n) && !done(n, 'schier'), lock = n >= p.lock && n < p.days;
+      const cls = tasks.length && tasks.every(t => done(n, t[0])) ? 'done' : n === p.days ? 'hatch' : candle && lock ? 'both' : candle ? 'candle' : lock ? 'lock' : '';
+      const marks = tasks.filter(t => !done(n, t[0])).map(t => t[2]).join(' ') || (tasks.length ? '✓' : '');
+      cells += `<button class="${cls}${n === today ? ' today' : ''}" data-day="${key}:${n}">${dm(start + n * 864e5)}<br>T${n}<br>${marks}</button>`;
+    }
+    let detail = '';
+    if (picked?.key === key) {
+      const n = picked.n;
+      detail = `<b>Tag ${n}, ${dm(start + n * 864e5)}</b>` + (tasksFor(p, n).map(t => row(n, t, '')).join('') || '<p class="dim">Keine Aufgabe.</p>');
+    }
+    const state = today > p.days ? 'Schlupftermin vorbei' : `Tag ${today} von ${p.days}`;
+    cals.push(`<details ${closed.has(key) ? '' : 'open'} data-cal="${key}"><summary>${p.name}: ${state}, Schlupf am ${dm(start + p.days * 864e5)}</summary>
+      <div class="cal">${cells}</div>${detail}<button data-end="${key}">Brut ${p.name} beenden</button></details>`);
+  }
+  $('brutState').textContent = queue.length ? `${queue.length} Änderung(en) warten auf den ESP32.` : espPlan ? 'Auf dem ESP32 gespeichert.' : 'Noch kein Stand vom ESP32.';
+  $('brutTasks').innerHTML = open.join('') || (cals.length ? '<p>✓ Heute steht nichts mehr an.</p>' : '<p class="dim">Noch keine Brut gestartet.</p>');
+  $('brutCals').innerHTML = cals.join('') + (cals.length ? '<small><span class="key candle">S Schieren</span><span class="key lock">nicht mehr drehen</span><span class="key hatch">Schlupf</span><span class="key done">erledigt</span> L = lüften, G = ins Gitter</small>' : '');
+  for (const el of $('brutCals').querySelectorAll('details'))
+    el.ontoggle = () => el.open ? closed.delete(el.dataset.cal) : closed.add(el.dataset.cal);
+}
+
+$('brut').onclick = e => {
+  const btn = e.target.closest('button');
+  if (!btn) return;
+  const {start, p, k, day, end} = btn.dataset;
+  if (start) {
+    const date = $('brutDate').value || todayIso();
+    if (date > todayIso() || !confirm(`Brutstart ${PLANS[start].name} am ${dm(utc(date))} speichern?`)) return;
+    changePlan({sp: SPECIES.indexOf(start), op: 'start', d: utc(date) / 864e5});
+  } else if (p) {
+    const [n, id] = k.split(':');
+    changePlan({sp: SPECIES.indexOf(p), op: 'done', t: TASKS.indexOf(id), n: Number(n), v: brut[p].done[k] ? 0 : 1});
+  } else if (day) {
+    const [key, n] = day.split(':');
+    picked = {key, n: Number(n)};
+    renderBrut();
+  } else if (end) {
+    if (!confirm(`Brutplan ${PLANS[end].name} wirklich beenden und löschen?`)) return;
+    changePlan({sp: SPECIES.indexOf(end), op: 'end'});
+  }
+};
+// Einen bisher nur auf dem Handy gespeicherten Plan an den ESP32 übergeben.
+try {
+  for (const [key, b] of Object.entries(JSON.parse(localStorage.getItem('brutPlan')) || {})) {
+    const sp = SPECIES.indexOf(key);
+    queue.push({sp, op: 'start', d: utc(b.start) / 864e5});
+    for (const k in b.done) if (b.done[k]) { const [n, id] = k.split(':'); queue.push({sp, op: 'done', t: TASKS.indexOf(id), n: Number(n), v: 1}); }
+  }
+  localStorage.removeItem('brutPlan');
+  saveBrut();
+} catch {}
+setInterval(flushPlan, 3000);
+renderBrut();
+// Neuer Tag, während die App offen ist oder im Hintergrund lag.
+const newDay = () => { if (todayIso() !== shownDay) { $('brutDate').value = ''; renderBrut(); } };
+setInterval(newDay, 60000);
+document.addEventListener('visibilitychange', newDay);
 
 // ---------- Verlauf: 10 Stunden, zoombar ----------
 const HKEY = 'brutHist2', EKEY = 'brutEvents', STEP = 10000, MAXAGE = 10 * 3600e3, MINSPAN = 5 * 60e3, GAP = 150000;
@@ -460,6 +616,7 @@ function reported(d) {
   }
   if (d.err !== undefined) showErr(d.err);
   showState(d);
+  syncPlan(d);
   if (!pending || d.seq !== pending.seq) return;   // nur die eigene seq zählt
   clearTimeout(pending.timer);
   if (!d.ok) say(`Abgelehnt: ${d.error}. Es bleibt beim bisherigen Wert.`, true);

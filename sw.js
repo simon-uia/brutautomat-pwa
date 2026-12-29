@@ -1,5 +1,5 @@
 // Nur die App-Dateien cachen; MQTT (WebSocket) läuft am Service Worker vorbei.
-const CACHE = 'brut-v10';
+const CACHE = 'brut-v12';
 const SHELL = ['./', 'index.html', 'manifest.json', 'mqtt.min.js', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(
   caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, {cache: 'reload'})))).then(() => self.skipWaiting())));
