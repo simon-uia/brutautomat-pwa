@@ -81,6 +81,10 @@ input[type=range]{border:0;padding:0;background:none}
 .cal .today{border:3px solid var(--ink)}
 .key{display:inline-block;margin:2px 4px 2px 0;padding:1px 8px;border-radius:6px}
 summary{font-weight:600;padding:8px 0;cursor:pointer}
+#testOpen small{display:block;font-weight:400}
+#testPanel .row{margin:10px 0}
+#testPanel .row button{min-width:130px}
+#testPanel button[aria-pressed=true]{background-color:var(--ok);color:var(--card)}
 #toast{position:fixed;left:16px;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));max-width:408px;margin:auto;padding:12px;border:2px solid var(--teal);border-radius:12px;background:var(--card);text-align:center;pointer-events:none}
 </style>
 </head>
@@ -161,6 +165,25 @@ summary{font-weight:600;padding:8px 0;cursor:pointer}
     <div class="step"><button id="hOffM" aria-label="Feuchte-Offset kleiner">−</button><input id="hOff" type="range" min="-30" max="30" step="1" value="0"><button id="hOffP" aria-label="Feuchte-Offset größer">+</button></div>
     <button id="offSend" class="primary" disabled>Offset speichern …</button>
   </section>
+  <section class="card">
+    <h2>Testmodus</h2>
+    <button id="testOpen" class="hold" disabled>Testmodus öffnen<small>halten</small></button>
+    <div id="testPanel" hidden>
+      <p id="testState" role="status"></p>
+      <label for="tAir">Luftpumpe PWM: <b id="tAirV">0</b></label><input id="tAir" type="range" min="0" max="255" value="0">
+      <div class="row">Wasserpumpe (max. 30 s)<button id="tPump"></button></div>
+      <div class="row">Magnetventil<button id="tValve"></button></div>
+      <div class="row">Fehler-LED<button id="tLed"></button></div>
+      <h2>Eingänge (Sensoren)</h2>
+      <div class="row">DHT22 Feuchte<b id="tHum">–</b></div>
+      <div class="row">DHT22 Temperatur<b id="tTemp">–</b></div>
+      <div class="row">Graphit-Sonde (ADC)<b id="tAdc">–</b></div>
+      <div class="row">Heizungssignal<b id="tHeat">–</b></div>
+      <div class="row">Taster<b id="tBtn">–</b></div>
+      <div class="row">Poti (0–1023)<b id="tPoti">–</b></div>
+      <button id="testClose">Testmodus beenden</button>
+    </div>
+  </section>
   <button id="logout">Abmelden und Zugangsdaten löschen</button>
 </div>
 <div id="toast" aria-hidden="true" hidden></div>
@@ -197,6 +220,7 @@ const say = (text, bad) => {
 
 // Klartext zur LCD-Meldung unten rechts (im Kommentar: Text am Display).
 const MESSAGES = {
+  test: 'Testmodus aktiv, die normale Regelung ist pausiert',
   offset_menu: 'Offset-Menü am Gerät ist geöffnet',
   unknown: 'Unbekannte Meldung am Display',
   ready: 'Bereit, keine Aktion nötig',                                  // Bereit
@@ -218,6 +242,7 @@ const MESSAGES = {
 };
 // Originaltexte wie am LCD, {n} ist der Countdown.
 const LCD = {
+  test: 'TESTMODUS',
   offset_menu: 'Offset:',
   ready: 'Bereit', pump: 'Pump {n}', tank_full: 'Tank voll', wait: 'Warte {n}', filling: 'Fuellen..',
   assist: 'Nachhilfe', air_max: 'Luft Max!', air_help: 'LuftHilfe', water_on: 'Wasser an', air_fine: 'Luft fein',
@@ -596,6 +621,8 @@ function telemetry(d) {
   $('set').textContent = d.set;
   $('mode').textContent = modeText(d.set);
   $('adc').textContent = d.adc;
+  $('tHum').textContent = d.hum.toFixed(1) + ' %';
+  $('tTemp').textContent = d.temp === undefined ? '–' : d.temp.toFixed(1) + ' °C';
   $('temp').textContent = d.temp === undefined ? '–' : d.temp.toFixed(1);
   $('sim').hidden = !d.sim;
   const info = (raw, off, unit) => raw === undefined || off === undefined ? '' : `Rohwert ${raw.toFixed(1)} ${unit}, Offset ${fmt(off)} ${unit}`;
@@ -617,6 +644,7 @@ function reported(d) {
   if (d.err !== undefined) showErr(d.err);
   showState(d);
   syncPlan(d);
+  testStatus(d);
   if (!pending || d.seq !== pending.seq) return;   // nur die eigene seq zählt
   clearTimeout(pending.timer);
   if (!d.ok) say(`Abgelehnt: ${d.error}. Es bleibt beim bisherigen Wert.`, true);
@@ -646,6 +674,7 @@ function render() {
   $('reset').disabled = locked || !errCode;
   $('reset').classList.toggle('alert', !!errCode);
   $('offSend').disabled = locked || !offs;
+  $('testOpen').disabled = !ready();
   $('msgAge').textContent = preview ? 'Vorschau, nicht der aktuelle Zustand' : age === null ? '' : `Stand vor ${age} s`;
   drawLcd();
 }
@@ -781,6 +810,70 @@ $('clear').onclick = () => {
 };
 drawCharts();
 setInterval(drawCharts, 30000);
+// ---------- Testmodus ----------
+let test = null, testSeen = false, testTimer, testStart = 0, pumpAt = 0;
+function sendTest(on) {
+  if (!client?.connected) return;
+  const seq = crypto.getRandomValues(new Uint32Array(1))[0] || 1;
+  client.publish(BASE + 'cmd/desired', JSON.stringify({cmd: 'test', on, ...test, seq}), {qos: 0, retain: false});
+}
+function drawTest() {
+  if (!test) return;
+  $('tAirV').textContent = test.air;
+  for (const [id, key, onText, offText] of [['tPump', 'pump', 'AN', 'AUS'], ['tValve', 'valve', 'Außentank', 'Kreislauf'], ['tLed', 'led', 'AN', 'AUS']]) {
+    $(id).textContent = test[key] ? onText : offText;
+    $(id).setAttribute('aria-pressed', !!test[key]);
+  }
+}
+function openTest() {
+  if (!ready()) return;
+  test = {air: 0, pump: 0, valve: 0, led: 0};
+  testSeen = false; testStart = Date.now();
+  $('tAir').value = 0; $('testPanel').hidden = false; $('testOpen').hidden = true;
+  $('testState').textContent = 'Warte auf den Nano …';
+  drawTest(); sendTest(1);
+  testTimer = setInterval(() => {
+    if (!ready()) return closeTest('Verbindung verloren. Der Nano regelt spätestens nach 10 s wieder.');
+    if (Date.now() - testStart > 600000) return closeTest('Testmodus nach 10 Minuten beendet.');
+    sendTest(1);
+  }, 2000);
+}
+function closeTest(message) {
+  if (!test) return;
+  clearInterval(testTimer);
+  test = {air: 0, pump: 0, valve: 0, led: 0};
+  sendTest(0);
+  test = null;
+  $('testPanel').hidden = true; $('testOpen').hidden = false;
+  if (message) say(message);
+}
+function testStatus(d) {
+  if (d.test === undefined) return;
+  $('tAdc').textContent = `${d.adc}, ${d.water ? 'Wasser liegt an' : 'kein Wasser'}`;
+  $('tHeat').textContent = d.heater ? 'AN' : 'AUS';
+  $('tBtn').textContent = d.btn ? 'gedrückt' : 'offen';
+  $('tPoti').textContent = d.poti;
+  if (!test) return;
+  if (!d.test) { if (testSeen) closeTest('Der Nano hat den Testmodus beendet.'); return; }
+  testSeen = true;
+  $('testState').textContent = 'Normale Regelung ist pausiert.';
+  if (test.pump && !d.pump && Date.now() - pumpAt > 4000) {
+    test.pump = 0; drawTest(); say('Wasserpumpe vom Nano abgeschaltet (30 s oder Becken voll).', true);
+  }
+}
+bindHold($('testOpen'), 3000, openTest);
+$('tAir').oninput = () => { if (test) { test.air = Number($('tAir').value); drawTest(); } };
+$('tAir').onchange = () => { if (test) sendTest(1); };
+for (const [id, key] of [['tPump', 'pump'], ['tValve', 'valve'], ['tLed', 'led']])
+  $(id).onclick = () => {
+    if (!test) return;
+    test[key] = test[key] ? 0 : 1;
+    if (key === 'pump') pumpAt = Date.now();
+    drawTest(); sendTest(1);
+  };
+$('testClose').onclick = () => closeTest('Testmodus beendet, die Regelung läuft weiter.');
+document.addEventListener('visibilitychange', () => { if (document.hidden) closeTest(); });
+
 setInterval(render, 1000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 const saved = load();
